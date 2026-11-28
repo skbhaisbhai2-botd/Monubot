@@ -24,8 +24,6 @@ from telegram.ext import (
 
 # ======================== CONFIG ========================
 BOT_TOKEN = "9171066496:AAGuz9EX2_6zdrMhPZSjh8zOn2BKDYdxERM"
-
-# Customer service channel – apna real link daal dena
 CUSTOMER_SERVICE_LINK = "https://t.me/YourChannelHere"
 
 USERS_FILE = "bot_users.json"
@@ -81,7 +79,7 @@ def add_history(user_id: int, action: str):
     except:
         pass
 
-# ======================== HEALTH SERVER (24/7 keep alive) ========================
+# ======================== HEALTH SERVER ========================
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -302,7 +300,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_modes[user.id] = "crack"
         add_history(user.id, "mode:crack")
         await update.message.reply_text(
-            "✅ <b>Crack mode ON</b>\nProtected HTML bhejo. Bot password nikalne + protections soft karne ki koshish karega.",
+            "✅ <b>Crack mode ON</b>\nProtected HTML bhejo.",
             parse_mode="HTML", reply_markup=get_main_keyboard()
         )
 
@@ -449,9 +447,11 @@ async def run_bot():
     load_data()
     app = Application.builder().token(BOT_TOKEN).build()
 
+    # ========== YE TEEN LINES BILKUL SAHI HAIN ==========
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.TEXT & \~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(filters.Document.ALL & \~filters.COMMAND, handle_document))
+    # ====================================================
 
     print("🚀 VIP Encryptor + Cracker Bot Started...")
     async with app:
@@ -467,7 +467,6 @@ async def run_bot():
             await app.shutdown()
 
 def main():
-    # Health server thread (Render free tier keep-alive ke liye zaroori)
     threading.Thread(target=run_health_server, daemon=True).start()
     asyncio.run(run_bot())
 
