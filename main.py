@@ -8,7 +8,7 @@ import random
 import string
 import re
 from datetime import datetime
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from flask import Flask
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives import hashes
@@ -48,13 +48,13 @@ def load_data():
         if os.path.exists(USERS_FILE):
             with open(USERS_FILE, "r") as f:
                 known_users = set(json.load(f))
-    except:
+    except Exception:
         known_users = set()
     try:
         if os.path.exists(HISTORY_FILE):
             with open(HISTORY_FILE, "r") as f:
                 action_history = json.load(f)
-    except:
+    except Exception:
         action_history = []
 
 def save_users():
@@ -76,24 +76,24 @@ def add_history(user_id: int, action: str):
     try:
         with open(HISTORY_FILE, "w") as f:
             json.dump(action_history, f, indent=2)
-    except:
+    except Exception:
         pass
 
-# ======================== HEALTH SERVER ========================
-class HealthCheckHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"Bot is alive and running 24/7!")
+# ======================== FLASK SERVER (24/7 UPTIME) ========================
+flask_app = Flask(__name__)
 
-    def log_message(self, format, *args):
-        pass
+@flask_app.route("/")
+def home():
+    return "Bot is alive and running 24/7!", 200
 
-def run_health_server():
+@flask_app.route("/health")
+def health():
+    return "OK", 200
+
+def run_flask_server():
     port = int(os.environ.get("PORT", 10000))
-    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
-    print(f"✅ Health server started on port {port}")
-    server.serve_forever()
+    print(f"✅ Flask server starting on port {port}")
+    flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
 
 # ======================== EMOJI CIPHER ========================
 EMOJI_MAP = {
@@ -410,9 +410,9 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                 recovered = decrypt_data(encrypted_bytes, pw)
                                 new_pass = pw
                                 break
-                            except:
+                            except Exception:
                                 continue
-                except:
+                except Exception:
                     pass
 
             out_name = original_name.rsplit(".", 1)[0] + "_cracked.html"
@@ -447,11 +447,9 @@ async def run_bot():
     load_data()
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # ========== YE TEEN LINES BILKUL SAHI HAIN ==========
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(MessageHandler(filters.TEXT & \~filters.COMMAND, handle_text))
-    app.add_handler(MessageHandler(filters.Document.ALL & \~filters.COMMAND, handle_document))
-    # ====================================================
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_handler(MessageHandler(filters.Document.ALL & ~filters.COMMAND, handle_document))
 
     print("🚀 VIP Encryptor + Cracker Bot Started...")
     async with app:
@@ -467,7 +465,7 @@ async def run_bot():
             await app.shutdown()
 
 def main():
-    threading.Thread(target=run_health_server, daemon=True).start()
+    threading.Thread(target=run_flask_server, daemon=True).start()
     asyncio.run(run_bot())
 
 if __name__ == "__main__":
