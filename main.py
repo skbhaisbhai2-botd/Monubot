@@ -24,7 +24,7 @@ from telegram.ext import (
 
 # ======================== CONFIG ========================
 # NEVER hard-code the token. Use environment variable.
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "YOUR_NEW_TOKEN_HERE")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "9171066496:AAGuz9EX2_6zdrMhPZSjh8zOn2BKDYdxERM")
 
 # Customer service channel – replace with your real link
 CUSTOMER_SERVICE_LINK = "https://t.me/YourChannelHere"
