@@ -1,16 +1,14 @@
 import os
 import io
-import re
 import json
 import asyncio
-import hashlib
 import logging
 import threading
 import random
 import string
-from datetime import datetime, timedelta
+import re
+from datetime import datetime
 from flask import Flask
-from PIL import Image
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives import hashes
@@ -25,20 +23,11 @@ from telegram.ext import (
 )
 
 # ======================== CONFIG ========================
-BOT_TOKEN = "9171066496:AAGuz9EX2_6zdrMhPZSjh8zOn2BKDYdxERM"
-CUSTOMER_SERVICE_LINK = "https://t.me/+UemRGWr-B2wzMmFl"
-COPY_MESSAGE_TEXT = "PLEASE ADITYA BHAI PAYMENT KAR DIYA CHEK KARO"
-QR_IMAGE_PATH = "qr_scanner.png"
-
-# Apni Telegram numeric User ID yahan daalein (admin approval ke liye)
-# Example: ADMIN_IDS = {123456789}
-ADMIN_IDS = set()
+BOT_TOKEN = "9228983638:AAFAUDzfQG64rtOEejfkKVUc-6z0wSpZiuY"
+CUSTOMER_SERVICE_LINK = "https://t.me/YourChannelHere"
 
 USERS_FILE = "bot_users.json"
-PREMIUM_FILE = "bot_premium.json"
 HISTORY_FILE = "bot_history.json"
-USED_HASHES_FILE = "used_screenshots.json"
-USED_UTRS_FILE = "used_utrs.json"
 MAX_HISTORY = 100
 
 # ======================== LOGGING ========================
@@ -49,98 +38,53 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ======================== STATE ========================
-user_modes = {}          # {user_id: "encrypt" | "decrypt" | "crack"}
-awaiting_payment = {}    # {user_id: {"plan": "7d" | "lifetime", "amount": int}}
-awaiting_utr = {}        # {user_id: {"plan": str, "amount": int, "img_bytes": bytes, "img_hash": str}}
+user_modes = {}
 known_users = set()
-premium_users = {}       # {str(user_id): {"plan": str, "expires_at": str | None}}
 action_history = []
-used_image_hashes = set()
-used_utrs = set()
-
-def load_json_safe(path, default):
-    try:
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-    except Exception:
-        pass
-    return default
-
-def save_json_safe(path, data):
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception as e:
-        logger.warning(f"Could not save {path}: {e}")
 
 def load_data():
-    global known_users, premium_users, action_history, used_image_hashes, used_utrs
-    known_users = set(load_json_safe(USERS_FILE, []))
-    premium_users = load_json_safe(PREMIUM_FILE, {})
-    action_history = load_json_safe(HISTORY_FILE, [])
-    used_image_hashes = set(load_json_safe(USED_HASHES_FILE, []))
-    used_utrs = set(load_json_safe(USED_UTRS_FILE, []))
+    global known_users, action_history
+    try:
+        if os.path.exists(USERS_FILE):
+            with open(USERS_FILE, "r") as f:
+                known_users = set(json.load(f))
+    except Exception:
+        known_users = set()
+    try:
+        if os.path.exists(HISTORY_FILE):
+            with open(HISTORY_FILE, "r") as f:
+                action_history = json.load(f)
+    except Exception:
+        action_history = []
 
 def save_users():
-    save_json_safe(USERS_FILE, list(known_users))
-
-def save_premium():
-    save_json_safe(PREMIUM_FILE, premium_users)
-
-def save_used_hashes():
-    save_json_safe(USED_HASHES_FILE, list(used_image_hashes))
-
-def save_used_utrs():
-    save_json_safe(USED_UTRS_FILE, list(used_utrs))
+    try:
+        with open(USERS_FILE, "w") as f:
+            json.dump(list(known_users), f)
+    except Exception as e:
+        logger.warning(f"Could not save users: {e}")
 
 def add_history(user_id: int, action: str):
-    action_history.append({
+    entry = {
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "user_id": user_id,
         "action": action
-    })
+    }
+    action_history.append(entry)
     if len(action_history) > MAX_HISTORY:
         action_history[:] = action_history[-MAX_HISTORY:]
-    save_json_safe(HISTORY_FILE, action_history)
-
-def is_premium_active(user_id: int) -> tuple[bool, str]:
-    if user_id in ADMIN_IDS:
-        return True, "ADMIN LIFETIME"
-    uid = str(user_id)
-    info = premium_users.get(uid)
-    if not info:
-        return False, "NONE"
-    if info.get("plan") == "lifetime" or not info.get("expires_at"):
-        return True, "PERMANENT LIFETIME"
     try:
-        exp = datetime.fromisoformat(info["expires_at"])
-        if datetime.now() < exp:
-            rem_days = max(1, (exp - datetime.now()).days)
-            return True, f"7 DAY ({rem_days}d left)"
-        del premium_users[uid]
-        save_premium()
-        return False, "EXPIRED"
+        with open(HISTORY_FILE, "w") as f:
+            json.dump(action_history, f, indent=2)
     except Exception:
-        return False, "NONE"
-
-def grant_premium(user_id: int, plan: str) -> str:
-    uid = str(user_id)
-    if plan == "lifetime":
-        premium_users[uid] = {"plan": "lifetime", "expires_at": None}
-        save_premium()
-        return "PERMANENT LIFETIME (RS 999)"
-    expires = datetime.now() + timedelta(days=7)
-    premium_users[uid] = {"plan": "7d", "expires_at": expires.isoformat()}
-    save_premium()
-    return f"7 DAY (RS 499) — Valid till {expires.strftime('%Y-%m-%d %H:%M')}"
+        pass
 
 # ======================== FLASK SERVER (24/7 UPTIME) ========================
 flask_app = Flask(__name__)
 
 @flask_app.route("/")
 def home():
-    return "VIP Encryptor Bot is alive 24/7!", 200
+    return "Bot is alive and running 24/7!", 200
 
 @flask_app.route("/health")
 def health():
@@ -148,7 +92,7 @@ def health():
 
 def run_flask_server():
     port = int(os.environ.get("PORT", 10000))
-    print(f"✅ Flask server running on port {port}")
+    print(f"✅ Flask server starting on port {port}")
     flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
 
 # ======================== EMOJI CIPHER ========================
@@ -302,101 +246,14 @@ setTimeout(function(){{b.click();}},400);
         html += simple_unlock
     return html
 
-# ======================== PAYMENT & UTR SECURITY CHECK ========================
-def validate_screenshot_basic(img_bytes: bytes) -> tuple[bool, str, str]:
-    img_hash = hashlib.sha256(img_bytes).hexdigest()
-    if img_hash in used_image_hashes:
-        return False, "Yeh screenshot pehle bhi use ho chuka hai (Duplicate / Fake proof).", img_hash
-
-    try:
-        im = Image.open(io.BytesIO(img_bytes))
-        im.verify()
-        im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-        w, h = im.size
-        if w < 200 or h < 200:
-            return False, "Screenshot bahut chhota ya cropped hai.", img_hash
-
-        extrema = im.getextrema()
-        color_spread = sum((hi - lo) for lo, hi in extrema)
-        if color_spread < 40:
-            return False, "Screenshot blank ya invalid lag raha hai.", img_hash
-
-        return True, "Screenshot valid lag raha hai — ab 12-digit UTR number bhejein.", img_hash
-    except Exception:
-        return False, "Image file corrupt ya invalid hai.", img_hash
-
-def validate_utr_number(utr_text: str) -> tuple[bool, str, str]:
-    cleaned = re.sub(r'\D', '', utr_text or "")
-    if len(cleaned) != 12:
-        return False, "Valid 12-digit UTR / Transaction ID enter karein (jaise 412345678901).", cleaned
-    if len(set(cleaned)) <= 2 or cleaned == "123456789012" or cleaned == "000000000000":
-        return False, "Yeh UTR number fake / dummy lag raha hai.", cleaned
-    if cleaned in used_utrs:
-        return False, "Yeh UTR number pehle hi submit/use ho chuka hai (Fake / Duplicate UTR).", cleaned
-    return True, "UTR format verified", cleaned
-
-# ======================== KEYBOARDS ========================
+# ======================== KEYBOARD ========================
 def get_main_keyboard():
     keyboard = [
         [KeyboardButton("🔐 Encrypt File"), KeyboardButton("🔓 Decrypt File")],
-        [KeyboardButton("⚡ Crack File"), KeyboardButton("💎 Buy Premium")],
-        [KeyboardButton("📞 Customer Service"), KeyboardButton("👤 My Plan")],
+        [KeyboardButton("⚡ Crack File"), KeyboardButton("📞 Customer Service")],
         [KeyboardButton("👥 Total Users"), KeyboardButton("📜 All History")],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
-
-def get_plan_keyboard():
-    keyboard = [
-        [KeyboardButton("📅 7 DAY — RS 499"), KeyboardButton("👑 LIFETIME — RS 999")],
-        [KeyboardButton("🔙 Back to Menu")],
-    ]
-    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
-
-# ======================== MESSAGES ========================
-async def send_paywall_and_scanner(update: Update, context: ContextTypes.DEFAULT_TYPE, user_name: str):
-    warning_text = (
-        "🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨\n"
-        "⛔ <b>WARNING: AAP PREMIUM MEMBER NAHI HO!</b> ⛔\n"
-        "🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨\n\n"
-        f"Namaste <b>{user_name}</b>, is feature ko use karne ke liye aapko pehle <b>PREMIUM</b> lena hoga!\n\n"
-        "╔════════════════════════════════════╗\n"
-        "💎 <b>VIP PREMIUM PLANS</b> 💎\n"
-        "╠════════════════════════════════════╣\n"
-        "🔥 <b>7 DAY — RS 499</b>\n"
-        "👑 <b>PERMANENT LIFETIME — RS 999</b>\n"
-        "╚════════════════════════════════════╝\n\n"
-        f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}\n"
-        "👇 Neeche se apna plan chuniye:"
-    )
-    await update.message.reply_text(warning_text, parse_mode="HTML", reply_markup=get_plan_keyboard())
-
-async def send_scanner_for_plan(update: Update, plan_key: str, amount: int, label: str):
-    uid = update.effective_user.id
-    awaiting_payment[uid] = {"plan": plan_key, "amount": amount}
-
-    caption = (
-        f"💳 <b>SELECTED PLAN: {label}</b>\n"
-        f"💰 <b>AMOUNT TO PAY: ₹{amount}</b>\n\n"
-        "📸 Upar diye gaye <b>QR SCANNER</b> par payment karke pehle <b>Payment Screenshot</b> bhejein, "
-        "uske baad bot aapse <b>UTR Number</b> maangega.\n"
-        f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}\n\n"
-        "⚠️ <i>Fake ya galat screenshot/UTR bhejne par turant reject kar diya jayega!</i>"
-    )
-
-    if os.path.exists(QR_IMAGE_PATH):
-        with open(QR_IMAGE_PATH, "rb") as qr_file:
-            await update.message.reply_photo(
-                photo=InputFile(qr_file, filename="qr_scanner.png"),
-                caption=caption,
-                parse_mode="HTML",
-                reply_markup=get_plan_keyboard()
-            )
-    else:
-        await update.message.reply_text(
-            caption + "\n\n⚠️ <i>(QR image file 'qr_scanner.png' repo mein upload karein)</i>",
-            parse_mode="HTML",
-            reply_markup=get_plan_keyboard()
-        )
 
 # ======================== HANDLERS ========================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -405,81 +262,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_users()
     add_history(user.id, "start")
 
-    welcome_text = (
-        "╔══════════════════════════════════════╗\n"
-        "   👑 <b>WELCOME TO ADITYA RAJPUT BHAI KE BOT ME</b> 👑\n"
-        "╚══════════════════════════════════════╝\n\n"
-        f"✨ <b>Swagat Hai, {user.first_name}!</b> ✨\n"
-        "🛡️ <i>Ultra-Fast VIP Encryptor • Decryptor • Cracker Vault</i>\n"
-        f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}\n\n"
-        "👇 Neeche diye gaye sabhi buttons se apna kaam shuru karein:"
+    text = (
+        "╔══════════════════════════════╗\n"
+        "   🌟 <b>VIP ENCRYPTOR + CRACKER</b> 🌟\n"
+        "╚══════════════════════════════╝\n\n"
+        "⚡ <b>Options:</b>\n"
+        "1️⃣ 🔐 <b>Encrypt File</b>\n"
+        "2️⃣ 🔓 <b>Decrypt File</b>\n"
+        "3️⃣ ⚡ <b>Crack File</b>\n"
+        "4️⃣ 📞 <b>Customer Service</b>\n"
+        "5️⃣ 👥 <b>Total Users</b>\n"
+        "6️⃣ 📜 <b>All History</b>\n\n"
+        "Pehle option select karo, phir file bhejo."
     )
-    await update.message.reply_text(welcome_text, parse_mode="HTML", reply_markup=get_main_keyboard())
-
-async def approve_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id not in ADMIN_IDS:
-        await update.message.reply_text("❌ Sirf Admin hi yeh command use kar sakta hai.")
-        return
-    if len(context.args) < 2:
-        await update.message.reply_text("Usage: `/approve <user_id> <7d|lifetime>`", parse_mode="Markdown")
-        return
-    try:
-        target_id = int(context.args[0])
-        plan = context.args[1].lower()
-        if plan not in ("7d", "lifetime"):
-            await update.message.reply_text("Plan `7d` ya `lifetime` hona chahiye.", parse_mode="Markdown")
-            return
-        status_str = grant_premium(target_id, plan)
-        awaiting_payment.pop(target_id, None)
-        awaiting_utr.pop(target_id, None)
-        add_history(target_id, f"premium_approved:{plan}")
-        await update.message.reply_text(f"✅ User `{target_id}` ka premium activate ho gaya: *{status_str}*", parse_mode="Markdown")
-        try:
-            await context.bot.send_message(
-                chat_id=target_id,
-                text=(
-                    "🎉🎉🎉 <b>CONGRATULATIONS! PAYMENT VERIFIED!</b> 🎉🎉🎉\n\n"
-                    f"👑 Aapka <b>{status_str}</b> plan activate ho chuka hai!\n"
-                    f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}\n"
-                    "Ab aap bina kisi rok-tok ke file bhej kar use kar sakte hain."
-                ),
-                parse_mode="HTML",
-                reply_markup=get_main_keyboard()
-            )
-        except Exception:
-            pass
-    except Exception as e:
-        await update.message.reply_text(f"❌ Error: {e}")
-
-async def reject_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id not in ADMIN_IDS:
-        await update.message.reply_text("❌ Sirf Admin hi yeh command use kar sakta hai.")
-        return
-    if not context.args:
-        await update.message.reply_text("Usage: `/reject <user_id>`", parse_mode="Markdown")
-        return
-    try:
-        target_id = int(context.args[0])
-        awaiting_payment.pop(target_id, None)
-        awaiting_utr.pop(target_id, None)
-        add_history(target_id, "payment_rejected_fake")
-        await update.message.reply_text(f"🚫 User `{target_id}` ka payment fake mark kar diya gaya.", parse_mode="Markdown")
-        try:
-            await context.bot.send_message(
-                chat_id=target_id,
-                text=(
-                    "🚫🚨 <b>AAPNE PAYMENT FAKE KIYA HAI!</b> 🚨🚫\n\n"
-                    "❌ Aapka payment verify nahi ho paya hai.\n"
-                    f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}\n"
-                    "Kripya asli payment karke valid UTR ke saath screenshot bhejein."
-                ),
-                parse_mode="HTML",
-                reply_markup=get_main_keyboard()
-            )
-        except Exception:
-            pass
-    except Exception as e:
-        await update.message.reply_text(f"❌ Error: {e}")
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=get_main_keyboard())
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -487,139 +283,39 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     known_users.add(user.id)
     save_users()
 
-    if text == "🔙 Back to Menu":
-        awaiting_payment.pop(user.id, None)
-        awaiting_utr.pop(user.id, None)
+    if text == "🔐 Encrypt File":
+        user_modes[user.id] = "encrypt"
+        add_history(user.id, "mode:encrypt")
+        await update.message.reply_text("✅ <b>Encrypt mode ON</b>\nAb HTML file bhejo.", parse_mode="HTML", reply_markup=get_main_keyboard())
+
+    elif text == "🔓 Decrypt File":
+        user_modes[user.id] = "decrypt"
+        add_history(user.id, "mode:decrypt")
         await update.message.reply_text(
-            f"🏠 <b>Main Menu</b>\n📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}",
-            parse_mode="HTML",
-            reply_markup=get_main_keyboard()
-        )
-        return
-
-    # Agar user screenshot bhej chuka hai aur bot UTR ka intezar kar raha hai
-    if user.id in awaiting_utr and text not in (
-        "💎 Buy Premium", "📅 7 DAY — RS 499", "👑 LIFETIME — RS 999",
-        "📞 Customer Service", "👤 My Plan", "👥 Total Users", "📜 All History",
-        "🔐 Encrypt File", "🔓 Decrypt File", "⚡ Crack File"
-    ):
-        utr_ok, utr_msg, utr_clean = validate_utr_number(text)
-        pending = awaiting_utr[user.id]
-
-        if not utr_ok:
-            add_history(user.id, f"fake_utr:{text[:20]}")
-            await update.message.reply_text(
-                "🚫🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚫\n"
-                "❌ <b>AAPNE PAYMENT FAKE KIYA HAI!</b> ❌\n"
-                "🚫🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚫\n\n"
-                f"⚠️ <b>Reason:</b> {utr_msg}\n"
-                f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}\n\n"
-                "👉 Kripya sahi <b>12-digit UTR number</b> bhejein:",
-                parse_mode="HTML",
-                reply_markup=get_plan_keyboard()
-            )
-            return
-
-        # UTR valid format & non-duplicate -> mark used & prompt user to message ADITYA BHAI on channel
-        used_utrs.add(utr_clean)
-        save_used_utrs()
-        awaiting_utr.pop(user.id, None)
-        awaiting_payment.pop(user.id, None)
-        add_history(user.id, f"utr_submitted:{utr_clean}")
-
-        await update.message.reply_text(
-            "✅ <b>UTR NUMBER RECEIVED & LOGGED!</b>\n"
-            f"🔢 <b>UTR:</b> <code>{utr_clean}</code>\n"
-            f"💎 <b>Plan:</b> <b>{pending['plan']}</b> (₹{pending['amount']})\n\n"
-            f"📢 <b>Please Customer Service Channel open karein:</b>\n"
-            f"{CUSTOMER_SERVICE_LINK}\n\n"
-            "👑 <b>ADITYA BHAI</b> ko message karein!\n"
-            "📋 <b>Copy karne ke liye yeh message bhejein:</b>\n"
-            f"<code>{COPY_MESSAGE_TEXT}</code>",
-            parse_mode="HTML",
-            reply_markup=get_main_keyboard()
+            "✅ <b>Decrypt mode ON</b>\nLocked file bhejo + password caption mein likho.",
+            parse_mode="HTML", reply_markup=get_main_keyboard()
         )
 
-        for admin_id in ADMIN_IDS:
-            try:
-                await context.bot.send_photo(
-                    chat_id=admin_id,
-                    photo=InputFile(io.BytesIO(pending["img_bytes"]), filename="proof.jpg"),
-                    caption=(
-                        "💳 <b>NEW PAYMENT + UTR SUBMITTED</b>\n\n"
-                        f"👤 User: <b>{user.first_name}</b> (<code>{user.id}</code>)\n"
-                        f"💎 Plan: <b>{pending['plan']}</b> (₹{pending['amount']})\n"
-                        f"🔢 UTR: <code>{utr_clean}</code>\n"
-                        f"📞 Channel: {CUSTOMER_SERVICE_LINK}\n\n"
-                        f"✅ Approve: <code>/approve {user.id} {pending['plan']}</code>\n"
-                        f"❌ Fake Mark: <code>/reject {user.id}</code>"
-                    ),
-                    parse_mode="HTML"
-                )
-            except Exception:
-                pass
-        return
-
-    if text == "💎 Buy Premium":
-        add_history(user.id, "view_plans")
-        await send_paywall_and_scanner(update, context, user.first_name)
-        return
-
-    if text == "📅 7 DAY — RS 499":
-        add_history(user.id, "select_plan:7d_499")
-        await send_scanner_for_plan(update, "7d", 499, "7 DAY — RS 499")
-        return
-
-    if text == "👑 LIFETIME — RS 999":
-        add_history(user.id, "select_plan:lifetime_999")
-        await send_scanner_for_plan(update, "lifetime", 999, "PERMANENT LIFETIME — RS 999")
-        return
-
-    if text == "👤 My Plan":
-        active, label = is_premium_active(user.id)
+    elif text == "⚡ Crack File":
+        user_modes[user.id] = "crack"
+        add_history(user.id, "mode:crack")
         await update.message.reply_text(
-            f"👤 <b>User:</b> {user.first_name} (<code>{user.id}</code>)\n"
-            f"💎 <b>Membership Status:</b> <code>{label if active else 'NOT PREMIUM'}</code>\n"
-            f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}",
-            parse_mode="HTML",
-            reply_markup=get_main_keyboard()
-        )
-        return
-
-    if text in ("🔐 Encrypt File", "🔓 Decrypt File", "⚡ Crack File"):
-        mode_map = {
-            "🔐 Encrypt File": "encrypt",
-            "🔓 Decrypt File": "decrypt",
-            "⚡ Crack File": "crack",
-        }
-        user_modes[user.id] = mode_map[text]
-        add_history(user.id, f"prompt_file:{mode_map[text]}")
-        await update.message.reply_text(
-            f"✅ <b>{text}</b> select ho gaya hai!\n\n"
-            "📂 <b>Ab apni file yahan bhejein.</b>\n"
-            "<i>(Note: Decrypt ke liye file ke caption mein password likhein)</i>\n"
-            f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}",
-            parse_mode="HTML",
-            reply_markup=get_main_keyboard()
+            "✅ <b>Crack mode ON</b>\nProtected HTML bhejo.",
+            parse_mode="HTML", reply_markup=get_main_keyboard()
         )
 
     elif text == "📞 Customer Service":
         add_history(user.id, "customer_service")
         await update.message.reply_text(
-            f"📞 <b>Customer Service Channel</b>\n\n{CUSTOMER_SERVICE_LINK}\n\n"
-            "👑 <b>ADITYA BHAI</b> ko message karne ke liye copy karein:\n"
-            f"<code>{COPY_MESSAGE_TEXT}</code>",
-            parse_mode="HTML",
-            reply_markup=get_main_keyboard()
+            f"📞 <b>Customer Service</b>\n\n{CUSTOMER_SERVICE_LINK}",
+            parse_mode="HTML", reply_markup=get_main_keyboard()
         )
 
     elif text == "👥 Total Users":
         add_history(user.id, "total_users")
         await update.message.reply_text(
-            f"👥 <b>Total Unique Users:</b> <code>{len(known_users)}</code>\n"
-            f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}",
-            parse_mode="HTML",
-            reply_markup=get_main_keyboard()
+            f"👥 <b>Total Unique Users:</b> <code>{len(known_users)}</code>",
+            parse_mode="HTML", reply_markup=get_main_keyboard()
         )
 
     elif text == "📜 All History":
@@ -633,56 +329,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("\n".join(lines), parse_mode="HTML", reply_markup=get_main_keyboard())
 
     else:
-        await update.message.reply_text(
-            f"Upar se koi option choose karo 👆\n📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}",
-            parse_mode="HTML",
-            reply_markup=get_main_keyboard()
-        )
-
-async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if not update.message.photo:
-        return
-
-    photo = update.message.photo[-1]
-    tg_file = await photo.get_file()
-    img_bytes = bytes(await tg_file.download_as_bytearray())
-
-    is_valid, reason, img_hash = validate_screenshot_basic(img_bytes)
-    used_image_hashes.add(img_hash)
-    save_used_hashes()
-
-    if not is_valid:
-        add_history(user.id, f"fake_payment:{reason}")
-        await update.message.reply_text(
-            "🚫🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚫\n"
-            "❌ <b>AAPNE PAYMENT FAKE KIYA HAI!</b> ❌\n"
-            "🚫🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚫\n\n"
-            f"⚠️ <b>Reason:</b> {reason}\n"
-            f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}\n\n"
-            "👉 Asli payment ka clear screenshot bhejein.",
-            parse_mode="HTML",
-            reply_markup=get_plan_keyboard()
-        )
-        return
-
-    plan_info = awaiting_payment.get(user.id, {"plan": "7d", "amount": 499})
-    awaiting_utr[user.id] = {
-        "plan": plan_info["plan"],
-        "amount": plan_info["amount"],
-        "img_bytes": img_bytes,
-        "img_hash": img_hash,
-    }
-    add_history(user.id, f"screenshot_received:{plan_info['plan']}")
-
-    await update.message.reply_text(
-        "✅ <b>SCREENSHOT RECEIVE HO GAYA!</b>\n\n"
-        f"🔍 <i>{reason}</i>\n"
-        "🔢 <b>Ab apna 12-digit UTR / Transaction Number likh kar bhejein:</b>\n"
-        f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}",
-        parse_mode="HTML",
-        reply_markup=get_plan_keyboard()
-    )
+        await update.message.reply_text("Upar se koi option choose karo 👆", reply_markup=get_main_keyboard())
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -692,16 +339,8 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     known_users.add(user.id)
     save_users()
-
-    # Non-premium user gets immediate BIG WARNING + Plans + QR Scanner
-    active, _ = is_premium_active(user.id)
-    if not active:
-        add_history(user.id, "blocked_non_premium_file")
-        await send_paywall_and_scanner(update, context, user.first_name)
-        await send_scanner_for_plan(update, "7d", 499, "7 DAY — RS 499 / LIFETIME — RS 999")
-        return
-
     mode = user_modes.get(user.id, "encrypt")
+
     file = await update.message.document.get_file()
     file_bytes = await file.download_as_bytearray()
     original_name = update.message.document.file_name or "file.html"
@@ -723,8 +362,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"📁 <code>{enc_name}</code>\n"
                     f"📦 {size_kb:.1f} KB\n\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
-                    f"🛡️ Protected with AES-256-GCM + Emoji Cipher\n"
-                    f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}"
+                    f"🛡️ Protected with AES-256-GCM + Emoji Cipher"
                 ),
                 parse_mode="HTML"
             )
@@ -749,10 +387,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
             out_name = original_name.replace("_emoji_secured", "").replace(".html", "") + "_decrypted.html"
             await update.message.reply_document(
                 document=InputFile(io.BytesIO(original), filename=out_name),
-                caption=(
-                    f"✅ <b>Decrypted!</b>\n📁 <code>{out_name}</code>\n"
-                    f"📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}"
-                ),
+                caption=f"✅ <b>Decrypted!</b>\n📁 <code>{out_name}</code>",
                 parse_mode="HTML"
             )
             add_history(user.id, f"decrypt:{original_name}")
@@ -785,7 +420,6 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if found_passwords:
                 caption_lines.append(f"🔑 Found: <code>{', '.join(found_passwords[:5])}</code>\n")
             caption_lines.append(f"🔓 Injected password: <code>{new_pass}</code>")
-            caption_lines.append(f"\n📞 <b>Customer Service Channel:</b> {CUSTOMER_SERVICE_LINK}")
 
             if recovered:
                 await update.message.reply_document(
@@ -801,6 +435,9 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             add_history(user.id, f"crack:{original_name}")
 
+        else:
+            await update.message.reply_text("Pehle mode select karo.")
+
     except Exception as e:
         logger.exception("Error")
         await update.message.reply_text(f"❌ Error: <code>{str(e)}</code>", parse_mode="HTML")
@@ -811,13 +448,10 @@ async def run_bot():
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("approve", approve_cmd))
-    app.add_handler(CommandHandler("reject", reject_cmd))
-    app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(filters.Document.ALL & ~filters.COMMAND, handle_document))
 
-    print("🚀 ADITYA RAJPUT VIP Bot Started...")
+    print("🚀 VIP Encryptor + Cracker Bot Started...")
     async with app:
         await app.initialize()
         await app.start()
