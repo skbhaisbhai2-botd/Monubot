@@ -1,472 +1,501 @@
 import os
-import io
-import json
-import asyncio
-import logging
-import threading
-import random
-import string
 import re
+import json
+import sqlite3
+import time
+import threading
+import urllib.request
+import urllib.parse
 from datetime import datetime
 from flask import Flask
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.backends import default_backend
-from telegram import Update, InputFile, ReplyKeyboardMarkup, KeyboardButton
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    MessageHandler,
-    ContextTypes,
-    filters,
-)
 
-# ======================== CONFIG ========================
-BOT_TOKEN = "9228983638:AAFAUDzfQG64rtOEejfkKVUc-6z0wSpZiuY"
-CUSTOMER_SERVICE_LINK = "https://t.me/YourChannelHere"
-
-USERS_FILE = "bot_users.json"
-HISTORY_FILE = "bot_history.json"
-MAX_HISTORY = 100
-
-# ======================== LOGGING ========================
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO
-)
-logger = logging.getLogger(__name__)
-
-# ======================== STATE ========================
-user_modes = {}
-known_users = set()
-action_history = []
-
-def load_data():
-    global known_users, action_history
-    try:
-        if os.path.exists(USERS_FILE):
-            with open(USERS_FILE, "r") as f:
-                known_users = set(json.load(f))
-    except Exception:
-        known_users = set()
-    try:
-        if os.path.exists(HISTORY_FILE):
-            with open(HISTORY_FILE, "r") as f:
-                action_history = json.load(f)
-    except Exception:
-        action_history = []
-
-def save_users():
-    try:
-        with open(USERS_FILE, "w") as f:
-            json.dump(list(known_users), f)
-    except Exception as e:
-        logger.warning(f"Could not save users: {e}")
-
-def add_history(user_id: int, action: str):
-    entry = {
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "user_id": user_id,
-        "action": action
-    }
-    action_history.append(entry)
-    if len(action_history) > MAX_HISTORY:
-        action_history[:] = action_history[-MAX_HISTORY:]
-    try:
-        with open(HISTORY_FILE, "w") as f:
-            json.dump(action_history, f, indent=2)
-    except Exception:
-        pass
+# ======================== CONFIGURATION ========================
+BOT_TOKEN = "9272942966:AAE4i5uCOgPqBqCtZ0df12Kqg4X9tU1VmX8"
+CHANNEL_LINK = "https://t.me/+UemRGWr-B2wzMmFl"
+BRAND_NAME = "ADITYA RAJPUT"
+DB_FILE = "bot_database.db"
+API_URL = f"https://api.telegram.org/bot{BOT_TOKEN}/"
 
 # ======================== FLASK SERVER (24/7 UPTIME) ========================
 flask_app = Flask(__name__)
 
 @flask_app.route("/")
 def home():
-    return "Bot is alive and running 24/7!", 200
+    return f"🚀 {BRAND_NAME} URL to HTML Bot is Alive & Running 24/7!", 200
 
 @flask_app.route("/health")
 def health():
     return "OK", 200
 
-def run_flask_server():
+def run_flask():
     port = int(os.environ.get("PORT", 10000))
-    print(f"✅ Flask server starting on port {port}")
+    print(f"✅ Flask 24/7 server starting on port {port}...")
     flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
 
-# ======================== EMOJI CIPHER ========================
-EMOJI_MAP = {
-    '0': '🍎', '1': '🍌', '2': '🍒', '3': '🍇',
-    '4': '🍉', '5': '🍊', '6': '🍋', '7': '🍍',
-    '8': '🍑', '9': '🥝', 'a': '🥥', 'b': '🍅',
-    'c': '🍆', 'd': '🥑', 'e': '🥦', 'f': '🥕'
-}
-REVERSE_EMOJI = {v: k for k, v in EMOJI_MAP.items()}
+# ======================== DATABASE SETUP ========================
+def init_db():
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            user_id INTEGER PRIMARY KEY,
+            username TEXT,
+            first_name TEXT,
+            joined_date TEXT
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            action_type TEXT,
+            detail TEXT,
+            timestamp TEXT
+        )
+    """)
+    conn.commit()
+    conn.close()
 
-def data_to_emojis(data: bytes) -> str:
-    return ''.join(EMOJI_MAP[c] for c in data.hex())
+def add_user(user_id: int, username: str, first_name: str):
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        c = conn.cursor()
+        c.execute(
+            "INSERT OR IGNORE INTO users (user_id, username, first_name, joined_date) VALUES (?, ?, ?, ?)",
+            (user_id, username or "", first_name or "User", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"DB add_user error: {e}")
 
-def emojis_to_data(emoji_str: str) -> bytes:
-    hex_str = ''.join(REVERSE_EMOJI.get(c, '') for c in emoji_str if c in REVERSE_EMOJI)
-    if len(hex_str) % 2 != 0:
-        raise ValueError("Invalid emoji payload")
-    return bytes.fromhex(hex_str)
+def add_history(user_id: int, action_type: str, detail: str):
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        c = conn.cursor()
+        c.execute(
+            "INSERT INTO history (user_id, action_type, detail, timestamp) VALUES (?, ?, ?, ?)",
+            (user_id, action_type, detail, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"DB add_history error: {e}")
 
-# ======================== CRYPTO ========================
-def derive_key(password: str, salt: bytes) -> bytes:
-    kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=salt,
-        iterations=100000,
-        backend=default_backend()
-    )
-    return kdf.derive(password.encode("utf-8"))
+def get_total_users() -> int:
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) FROM users")
+        count = c.fetchone()[0]
+        conn.close()
+        return int(count)
+    except Exception:
+        return 0
 
-def encrypt_data(plaintext: bytes, password: str) -> bytes:
-    salt = os.urandom(16)
-    key = derive_key(password, salt)
-    nonce = os.urandom(12)
-    aesgcm = AESGCM(key)
-    ciphertext = aesgcm.encrypt(nonce, plaintext, None)
-    return salt + nonce + ciphertext
+def get_recent_history(limit: int = 15):
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        c = conn.cursor()
+        c.execute(
+            "SELECT user_id, action_type, detail, timestamp FROM history ORDER BY id DESC LIMIT ?",
+            (limit,)
+        )
+        rows = c.fetchall()
+        conn.close()
+        return rows
+    except Exception:
+        return []
 
-def decrypt_data(encrypted: bytes, password: str) -> bytes:
-    if len(encrypted) < 28:
-        raise ValueError("Data too short")
-    salt = encrypted[:16]
-    nonce = encrypted[16:28]
-    ciphertext = encrypted[28:]
-    key = derive_key(password, salt)
-    aesgcm = AESGCM(key)
-    return aesgcm.decrypt(nonce, ciphertext, None)
+# ======================== TELEGRAM API HELPER ========================
+def send_api_request(method: str, data: dict = None, files: dict = None):
+    url = API_URL + method
+    try:
+        if files:
+            boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW"
+            body_parts = []
 
-def generate_secure_password(length: int = 8) -> str:
-    chars = string.ascii_letters + string.digits + "@#$%"
-    return "".join(random.choice(chars) for _ in range(length))
+            if data:
+                for key, value in data.items():
+                    body_parts.append(
+                        f"--{boundary}\r\n"
+                        f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+                        f"{value}\r\n".encode("utf-8")
+                    )
 
-# ======================== HTML WRAPPER ========================
-def create_encrypted_html(emoji_payload: str) -> str:
-    dummy_padding = ''.join(random.choice(list(EMOJI_MAP.values())) for _ in range(6000))
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>VIP Secured Protected Page</title>
-<style>
-body{{background:#050505;color:#00ffcc;font-family:'Courier New',monospace;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;overflow:hidden}}
-.auth-container{{background:#111118;padding:40px 30px;border-radius:20px;box-shadow:0 0 40px rgba(0,255,204,0.3);text-align:center;width:360px;border:2px solid #00ffcc}}
-h2{{margin-bottom:10px;color:#00ffcc;font-size:24px;text-shadow:0 0 10px rgba(0,255,204,0.5)}}
-p{{color:#a0aec0;font-size:14px;margin-bottom:20px}}
-input{{width:100%;padding:12px 15px;margin-bottom:15px;border:1px solid #00ffcc;background:#000;color:#00ffcc;border-radius:8px;box-sizing:border-box;font-size:16px;outline:none;text-align:center;letter-spacing:2px}}
-button{{background:#00ffcc;color:#000;border:none;padding:12px 20px;border-radius:8px;cursor:pointer;width:100%;font-size:16px;font-weight:bold;transition:0.3s}}
-button:hover{{background:#00b38f;box-shadow:0 0 15px #00ffcc}}
-#error{{color:#ff3333;margin-top:12px;font-size:13px;font-weight:bold}}
-</style>
-</head>
-<body oncontextmenu="return false;" onselectstart="return false;" ondragstart="return false;">
-<div class="auth-container">
-<h2>🔒 VIP SECURED VAULT</h2>
-<p>Enter Decryption Password:</p>
-<input type="password" id="passwordInput" placeholder="********" autofocus>
-<button onclick="unlockContent()">UNLOCK FILE</button>
-<div id="error"></div>
-</div>
-<div id="encryptedPayload" style="display:none;">{emoji_payload}</div>
-<div style="display:none;opacity:0;font-size:1px;">{dummy_padding}</div>
-<script>
-const emojiMap={{'🍎':'0','🍌':'1','🍒':'2','🍇':'3','🍉':'4','🍊':'5','🍋':'6','🍍':'7','🍑':'8','🥝':'9','🥥':'a','🍅':'b','🍆':'c','🥑':'d','🥦':'e','🥕':'f'}};
-function emojisToHex(s){{let h='';for(const c of s)if(emojiMap[c]!==undefined)h+=emojiMap[c];return h}}
-function hexToBytes(hex){{let b=new Uint8Array(hex.length/2);for(let i=0;i<hex.length;i+=2)b[i/2]=parseInt(hex.substr(i,2),16);return b}}
-document.addEventListener('keydown',function(e){{if(e.key==='F12'||(e.ctrlKey&&e.shiftKey&&(e.key==='I'||e.key==='C'||e.key==='J'))||(e.ctrlKey&&e.key==='u')){{e.preventDefault();return false}}}});
-async function unlockContent(){{
-const password=document.getElementById('passwordInput').value.trim();
-const errorDiv=document.getElementById('error');
-if(!password){{errorDiv.innerText="⚠️ Please enter the password!";return}}
-try{{
-errorDiv.innerText="⏳ Decrypting Vault...";
-const emojiPayload=document.getElementById('encryptedPayload').innerText.trim();
-const rawData=hexToBytes(emojisToHex(emojiPayload));
-const salt=rawData.slice(0,16);
-const iv=rawData.slice(16,28);
-const ciphertext=rawData.slice(28);
-const enc=new TextEncoder();
-const keyMaterial=await window.crypto.subtle.importKey("raw",enc.encode(password),{{name:"PBKDF2"}},false,["deriveKey"]);
-const key=await window.crypto.subtle.deriveKey({{name:"PBKDF2",salt:salt,iterations:100000,hash:"SHA-256"}},keyMaterial,{{name:"AES-GCM",length:256}},false,["decrypt"]);
-const decrypted=await window.crypto.subtle.decrypt({{name:"AES-GCM",iv:iv}},key,ciphertext);
-document.open();document.write(new TextDecoder().decode(decrypted));document.close();
-}}catch(err){{errorDiv.innerText="❌ Incorrect Password!"}}
-}}
-document.getElementById('passwordInput').addEventListener('keypress',function(e){{if(e.key==='Enter')unlockContent()}});
-</script>
-</body>
-</html>"""
+            for key, (filename, file_bytes) in files.items():
+                if isinstance(file_bytes, str):
+                    file_bytes = file_bytes.encode("utf-8")
+                body_parts.append(
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{key}"; filename="{filename}"\r\n'
+                    f"Content-Type: text/html; charset=utf-8\r\n\r\n".encode("utf-8")
+                )
+                body_parts.append(file_bytes)
+                body_parts.append(b"\r\n")
 
-# ======================== CRACK HELPERS ========================
-def extract_passwords(html: str) -> list:
-    patterns = [
-        r'(?:password|pass|pwd|key|secret|unlock|code)\s*[:=]\s*["\']([^"\']{4,40})["\']',
-        r'if\s*\(\s*(?:password|pass|pwd)\s*===?\s*["\']([^"\']+)["\']',
-        r'\.value\s*===?\s*["\']([^"\']+)["\']',
-    ]
-    found = set()
-    for pat in patterns:
-        for m in re.finditer(pat, html, re.IGNORECASE):
-            found.add(m.group(1))
-    return list(found)
+            body_parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+            payload = b"".join(body_parts)
+            headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+            req = urllib.request.Request(url, data=payload, headers=headers)
+        else:
+            payload = json.dumps(data).encode("utf-8") if data else None
+            headers = {"Content-Type": "application/json"} if data else {}
+            req = urllib.request.Request(url, data=payload, headers=headers)
 
-def strip_protections_and_firebase(html: str, new_password: str = "ADITYA") -> str:
-    html = re.sub(r'oncontextmenu\s*=\s*["\'][^"\']*["\']', '', html, flags=re.I)
-    html = re.sub(r'onselectstart\s*=\s*["\'][^"\']*["\']', '', html, flags=re.I)
-    html = re.sub(r'ondragstart\s*=\s*["\'][^"\']*["\']', '', html, flags=re.I)
-    html = re.sub(r'(debugger;?\s*)+', '/* debugger removed */', html, flags=re.I)
-    html = re.sub(r'console\.(clear|log|warn|error)\s*\([^)]*\)\s*;?', '/* console blocked */', html, flags=re.I)
-    html = re.sub(r'firebase\.auth\(\)[^;]*;?', '/* firebase.auth removed */', html, flags=re.I)
-    html = re.sub(r'onAuthStateChanged\s*\([^)]*\)', '/* onAuthStateChanged removed */', html, flags=re.I)
+        with urllib.request.urlopen(req, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8", errors="ignore"))
+    except Exception as e:
+        print(f"Telegram API Error ({method}): {e}")
+        return None
 
-    simple_unlock = f'''
-<script>
-window.addEventListener('DOMContentLoaded',function(){{
-var inputs=document.querySelectorAll('input[type="password"],input[id*="pass"],input[id*="key"]');
-inputs.forEach(function(inp){{inp.value="{new_password}";inp.dispatchEvent(new Event('input',{{bubbles:true}}));}});
-var btns=document.querySelectorAll('button,input[type="submit"]');
-btns.forEach(function(b){{
-if(b.innerText.toLowerCase().includes('unlock')||b.innerText.toLowerCase().includes('open')||b.innerText.toLowerCase().includes('decrypt')){{
-setTimeout(function(){{b.click();}},400);
-}}
-}});
-}});
-</script>
-'''
-    if "</body>" in html.lower():
-        html = re.sub(r'</body>', simple_unlock + '</body>', html, count=1, flags=re.I)
-    else:
-        html += simple_unlock
-    return html
+# ======================== HTML EXTRACTOR ENGINE ========================
+def clean_html_content(html_text: str) -> str:
+    try:
+        decoded = re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), html_text)
+        decoded = re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), decoded)
+        return decoded
+    except Exception:
+        return html_text
 
-# ======================== KEYBOARD ========================
+def fetch_url_to_html(target_url: str) -> tuple[bool, str]:
+    try:
+        parsed = urllib.parse.urlparse(target_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False, "Invalid URL format! Please send a valid http:// or https:// link."
+
+        req = urllib.request.Request(
+            target_url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0.0.0 Safari/537.36"
+                ),
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9,hi;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw_bytes = resp.read()
+            html_str = raw_bytes.decode("utf-8", errors="ignore")
+            if not html_str.strip():
+                html_str = raw_bytes.decode("latin-1", errors="ignore")
+            return True, clean_html_content(html_str)
+    except Exception as e:
+        return False, f"Fetch error: {str(e)}"
+
+# ======================== 4 BUTTONS KEYBOARD ========================
 def get_main_keyboard():
-    keyboard = [
-        [KeyboardButton("🔐 Encrypt File"), KeyboardButton("🔓 Decrypt File")],
-        [KeyboardButton("⚡ Crack File"), KeyboardButton("📞 Customer Service")],
-        [KeyboardButton("👥 Total Users"), KeyboardButton("📜 All History")],
-    ]
-    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+    return {
+        "keyboard": [
+            [{"text": "🔗 URL to HTML"}, {"text": "👥 Total Users"}],
+            [{"text": "📜 All History"}, {"text": "📞 Customer Service"}],
+        ],
+        "resize_keyboard": True,
+    }
 
-# ======================== HANDLERS ========================
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    known_users.add(user.id)
-    save_users()
-    add_history(user.id, "start")
-
-    text = (
-        "╔══════════════════════════════╗\n"
-        "   🌟 <b>VIP ENCRYPTOR + CRACKER</b> 🌟\n"
-        "╚══════════════════════════════╝\n\n"
-        "⚡ <b>Options:</b>\n"
-        "1️⃣ 🔐 <b>Encrypt File</b>\n"
-        "2️⃣ 🔓 <b>Decrypt File</b>\n"
-        "3️⃣ ⚡ <b>Crack File</b>\n"
-        "4️⃣ 📞 <b>Customer Service</b>\n"
-        "5️⃣ 👥 <b>Total Users</b>\n"
-        "6️⃣ 📜 <b>All History</b>\n\n"
-        "Pehle option select karo, phir file bhejo."
-    )
-    await update.message.reply_text(text, parse_mode="HTML", reply_markup=get_main_keyboard())
-
-async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    text = (update.message.text or "").strip()
-    known_users.add(user.id)
-    save_users()
-
-    if text == "🔐 Encrypt File":
-        user_modes[user.id] = "encrypt"
-        add_history(user.id, "mode:encrypt")
-        await update.message.reply_text("✅ <b>Encrypt mode ON</b>\nAb HTML file bhejo.", parse_mode="HTML", reply_markup=get_main_keyboard())
-
-    elif text == "🔓 Decrypt File":
-        user_modes[user.id] = "decrypt"
-        add_history(user.id, "mode:decrypt")
-        await update.message.reply_text(
-            "✅ <b>Decrypt mode ON</b>\nLocked file bhejo + password caption mein likho.",
-            parse_mode="HTML", reply_markup=get_main_keyboard()
-        )
-
-    elif text == "⚡ Crack File":
-        user_modes[user.id] = "crack"
-        add_history(user.id, "mode:crack")
-        await update.message.reply_text(
-            "✅ <b>Crack mode ON</b>\nProtected HTML bhejo.",
-            parse_mode="HTML", reply_markup=get_main_keyboard()
-        )
-
-    elif text == "📞 Customer Service":
-        add_history(user.id, "customer_service")
-        await update.message.reply_text(
-            f"📞 <b>Customer Service</b>\n\n{CUSTOMER_SERVICE_LINK}",
-            parse_mode="HTML", reply_markup=get_main_keyboard()
-        )
-
-    elif text == "👥 Total Users":
-        add_history(user.id, "total_users")
-        await update.message.reply_text(
-            f"👥 <b>Total Unique Users:</b> <code>{len(known_users)}</code>",
-            parse_mode="HTML", reply_markup=get_main_keyboard()
-        )
-
-    elif text == "📜 All History":
-        add_history(user.id, "view_history")
-        if not action_history:
-            await update.message.reply_text("Abhi koi history nahi hai.", reply_markup=get_main_keyboard())
-            return
-        lines = ["📜 <b>Recent History (last 15):</b>\n"]
-        for entry in action_history[-15:][::-1]:
-            lines.append(f"<code>{entry['time']}</code> | {entry['user_id']} → {entry['action']}")
-        await update.message.reply_text("\n".join(lines), parse_mode="HTML", reply_markup=get_main_keyboard())
-
-    else:
-        await update.message.reply_text("Upar se koi option choose karo 👆", reply_markup=get_main_keyboard())
-
-async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if not update.message.document:
-        await update.message.reply_text("❌ Valid file bhejo.")
+# ======================== MESSAGE HANDLER ========================
+def handle_message(msg: dict):
+    chat = msg.get("chat", {})
+    chat_id = chat.get("id")
+    if not chat_id:
         return
 
-    known_users.add(user.id)
-    save_users()
-    mode = user_modes.get(user.id, "encrypt")
+    text = (msg.get("text") or "").strip()
+    user = msg.get("from", {})
+    username = user.get("username", "")
+    first_name = user.get("first_name", "User")
 
-    file = await update.message.document.get_file()
-    file_bytes = await file.download_as_bytearray()
-    original_name = update.message.document.file_name or "file.html"
-    caption = (update.message.caption or "").strip()
+    add_user(chat_id, username, first_name)
 
-    try:
-        if mode == "encrypt":
-            password = generate_secure_password()
-            encrypted_bytes = encrypt_data(bytes(file_bytes), password)
-            emoji_payload = data_to_emojis(encrypted_bytes)
-            html_wrapper = create_encrypted_html(emoji_payload)
-            enc_name = original_name.rsplit(".", 1)[0] + "_emoji_secured.html"
-            size_kb = len(html_wrapper.encode("utf-8")) / 1024
+    # 1. /start Premium Welcome Message
+    if text == "/start":
+        add_history(chat_id, "start", first_name)
+        welcome_msg = (
+            "╔══════════════════════════════╗\n"
+            f"   👑 <b>{BRAND_NAME} VIP BOT</b> 👑\n"
+            "╚══════════════════════════════╝\n\n"
+            f"✨ <b>Swagat Hai, {first_name}!</b> ✨\n"
+            "⚡ <i>Ultra-Premium URL to HTML Extractor</i>\n\n"
+            "💎 <b>Features:</b>\n"
+            "  • 🔗 <b>URL to HTML</b> (10s Premium Process)\n"
+            "  • 👥 <b>Total Users</b> Live Counter\n"
+            "  • 📜 <b>All History</b> Activity Logs\n"
+            "  • 📞 <b>Customer Service</b> Support\n\n"
+            f"📢 <b>Official Channel:</b> {CHANNEL_LINK}\n\n"
+            "👇 <b>Neeche diye gaye buttons ya direct URL bhejein!</b>"
+        )
+        send_api_request(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": welcome_msg,
+                "parse_mode": "HTML",
+                "reply_markup": get_main_keyboard(),
+            },
+        )
+        return
 
-            await update.message.reply_document(
-                document=InputFile(io.BytesIO(html_wrapper.encode("utf-8")), filename=enc_name),
-                caption=(
-                    f"✅ <b>Encryption Successful!</b>\n\n"
-                    f"📁 <code>{enc_name}</code>\n"
-                    f"📦 {size_kb:.1f} KB\n\n"
-                    f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
-                    f"🛡️ Protected with AES-256-GCM + Emoji Cipher"
-                ),
-                parse_mode="HTML"
+    # Button 1: URL to HTML
+    if text == "🔗 URL to HTML":
+        add_history(chat_id, "button_url_to_html", "Clicked URL to HTML")
+        prompt_text = (
+            "╔══════════════════════════════╗\n"
+            "      🔗 <b>URL TO HTML MODE</b> 🔗\n"
+            "╚══════════════════════════════╝\n\n"
+            "🌐 <b>Kisi bhi website ka link bhejein</b> (<code>https://...</code>)\n"
+            "⏳ <i>10-second premium processing ke baad HTML file milegi.</i>\n\n"
+            f"📢 <b>Channel:</b> {CHANNEL_LINK}"
+        )
+        send_api_request(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": prompt_text,
+                "parse_mode": "HTML",
+                "reply_markup": get_main_keyboard(),
+            },
+        )
+        return
+
+    # Button 2: Total Users
+    if text == "👥 Total Users":
+        total_u = get_total_users()
+        add_history(chat_id, "total_users", f"Count={total_u}")
+        users_msg = (
+            "╔══════════════════════════════╗\n"
+            "       👥 <b>TOTAL USERS STATS</b> 👥\n"
+            "╚══════════════════════════════╝\n\n"
+            f"👤 <b>Total Registered Users:</b> <code>{total_u}</code>\n"
+            f"👑 <b>Bot Owner:</b> <b>{BRAND_NAME}</b>\n"
+            f"📢 <b>Channel:</b> {CHANNEL_LINK}"
+        )
+        send_api_request(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": users_msg,
+                "parse_mode": "HTML",
+                "reply_markup": get_main_keyboard(),
+            },
+        )
+        return
+
+    # Button 3: All History
+    if text == "📜 All History":
+        add_history(chat_id, "all_history", "Viewed history")
+        rows = get_recent_history(15)
+        if not rows:
+            hist_msg = (
+                "📜 <b>ALL HISTORY</b>\n\n"
+                "Abhi koi history record nahi hai.\n"
+                f"📢 <b>Channel:</b> {CHANNEL_LINK}"
             )
-            add_history(user.id, f"encrypt:{original_name}")
-
-        elif mode == "decrypt":
-            password = caption
-            if not password:
-                await update.message.reply_text("❌ Password caption mein likh ke bhejo.")
-                return
-
-            html_text = file_bytes.decode("utf-8", errors="ignore")
-            match = re.search(r'id=["\']encryptedPayload["\'][^>]*>(.*?)</div>', html_text, re.DOTALL | re.I)
-            if not match:
-                await update.message.reply_text("❌ Ye file is bot ke format ki nahi lagti.")
-                return
-
-            emoji_payload = match.group(1).strip()
-            encrypted_bytes = emojis_to_data(emoji_payload)
-            original = decrypt_data(encrypted_bytes, password)
-
-            out_name = original_name.replace("_emoji_secured", "").replace(".html", "") + "_decrypted.html"
-            await update.message.reply_document(
-                document=InputFile(io.BytesIO(original), filename=out_name),
-                caption=f"✅ <b>Decrypted!</b>\n📁 <code>{out_name}</code>",
-                parse_mode="HTML"
-            )
-            add_history(user.id, f"decrypt:{original_name}")
-
-        elif mode == "crack":
-            html_text = file_bytes.decode("utf-8", errors="ignore")
-            found_passwords = extract_passwords(html_text)
-            new_pass = "ADITYA" if random.random() > 0.3 else generate_secure_password(6)
-            cracked = strip_protections_and_firebase(html_text, new_pass)
-
-            recovered = None
-            if found_passwords:
-                try:
-                    match = re.search(r'id=["\']encryptedPayload["\'][^>]*>(.*?)</div>', html_text, re.DOTALL | re.I)
-                    if match:
-                        emoji_payload = match.group(1).strip()
-                        encrypted_bytes = emojis_to_data(emoji_payload)
-                        for pw in found_passwords:
-                            try:
-                                recovered = decrypt_data(encrypted_bytes, pw)
-                                new_pass = pw
-                                break
-                            except Exception:
-                                continue
-                except Exception:
-                    pass
-
-            out_name = original_name.rsplit(".", 1)[0] + "_cracked.html"
-            caption_lines = [f"⚡ <b>Crack Result</b>\n📁 <code>{out_name}</code>\n"]
-            if found_passwords:
-                caption_lines.append(f"🔑 Found: <code>{', '.join(found_passwords[:5])}</code>\n")
-            caption_lines.append(f"🔓 Injected password: <code>{new_pass}</code>")
-
-            if recovered:
-                await update.message.reply_document(
-                    document=InputFile(io.BytesIO(recovered), filename=out_name.replace("_cracked", "_recovered")),
-                    caption="\n".join(caption_lines) + "\n\n✅ Original recover ho gaya!",
-                    parse_mode="HTML"
-                )
-            else:
-                await update.message.reply_document(
-                    document=InputFile(io.BytesIO(cracked.encode("utf-8")), filename=out_name),
-                    caption="\n".join(caption_lines),
-                    parse_mode="HTML"
-                )
-            add_history(user.id, f"crack:{original_name}")
-
         else:
-            await update.message.reply_text("Pehle mode select karo.")
+            lines = [
+                "╔══════════════════════════════╗",
+                "        📜 <b>ALL HISTORY (LAST 15)</b> 📜",
+                "╚══════════════════════════════╝\n",
+            ]
+            for u_id, act_type, detail, ts in rows:
+                safe_detail = (detail[:35] + "...") if len(detail) > 35 else detail
+                lines.append(f"🕒 <code>{ts}</code>\n🔹 <code>{u_id}</code> | <b>{act_type}</b> → <code>{safe_detail}</code>\n")
+            lines.append(f"📢 <b>Channel:</b> {CHANNEL_LINK}")
+            hist_msg = "\n".join(lines)
 
-    except Exception as e:
-        logger.exception("Error")
-        await update.message.reply_text(f"❌ Error: <code>{str(e)}</code>", parse_mode="HTML")
+        send_api_request(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": hist_msg,
+                "parse_mode": "HTML",
+                "reply_markup": get_main_keyboard(),
+            },
+        )
+        return
 
-# ======================== MAIN ========================
-async def run_bot():
-    load_data()
-    app = Application.builder().token(BOT_TOKEN).build()
+    # Button 4: Customer Service
+    if text == "📞 Customer Service":
+        add_history(chat_id, "customer_service", CHANNEL_LINK)
+        cs_msg = (
+            "╔══════════════════════════════╗\n"
+            "     📞 <b>CUSTOMER SERVICE</b> 📞\n"
+            "╚══════════════════════════════╝\n\n"
+            f"👑 <b>{BRAND_NAME} Official Support</b>\n"
+            "Kisi bhi help, query ya update ke liye channel join karein:\n\n"
+            f"👉 {CHANNEL_LINK}"
+        )
+        send_api_request(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": cs_msg,
+                "parse_mode": "HTML",
+                "reply_markup": get_main_keyboard(),
+            },
+        )
+        return
 
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
-    app.add_handler(MessageHandler(filters.Document.ALL & ~filters.COMMAND, handle_document))
+    # URL Processing (10 Seconds Premium Look)
+    if text.startswith("http://") or text.startswith("https://"):
+        add_history(chat_id, "url_to_html", text)
 
-    print("🚀 VIP Encryptor + Cracker Bot Started...")
-    async with app:
-        await app.initialize()
-        await app.start()
-        await app.updater.start_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+        proc_0 = (
+            "╔══════════════════════════════╗\n"
+            "   ⚡ <b>PREMIUM PROCESSING (10s)</b> ⚡\n"
+            "╚══════════════════════════════╝\n\n"
+            f"🔗 <b>Target:</b> <code>{text[:60]}</code>\n"
+            "📊 <b>Progress:</b> <code>[░░░░░░░░░░] 0%</code>\n"
+            "🔄 <i>Initializing VIP engine...</i>"
+        )
+        init_res = send_api_request(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": proc_0,
+                "parse_mode": "HTML",
+            },
+        )
+        status_msg_id = (
+            init_res.get("result", {}).get("message_id")
+            if isinstance(init_res, dict) and init_res.get("ok")
+            else None
+        )
+
+        # Fetch HTML while running 10-second premium progress animation
+        fetch_result = {"ok": False, "data": ""}
+
+        def _worker():
+            ok, content = fetch_url_to_html(text)
+            fetch_result["ok"] = ok
+            fetch_result["data"] = content
+
+        worker_thread = threading.Thread(target=_worker, daemon=True)
+        worker_thread.start()
+
+        # 5 steps * 2 seconds = 10 seconds total processing time
+        stages = [
+            ("20%", "[██░░░░░░░░]", "🌐 Connecting to server & establishing secure tunnel..."),
+            ("45%", "[████░░░░░░]", "📥 Downloading page source & assets..."),
+            ("70%", "[███████░░░]", "🧹 Cleaning & decoding HTML structure..."),
+            ("90%", "[█████████░]", "📦 Packaging clean HTML file..."),
+            ("100%", "[██████████]", "✅ 10-second processing complete!"),
+        ]
+
+        for pct, bar, desc in stages:
+            time.sleep(2)
+            if status_msg_id:
+                stage_text = (
+                    "╔══════════════════════════════╗\n"
+                    "   ⚡ <b>PREMIUM PROCESSING (10s)</b> ⚡\n"
+                    "╚══════════════════════════════╝\n\n"
+                    f"🔗 <b>Target:</b> <code>{text[:60]}</code>\n"
+                    f"📊 <b>Progress:</b> <code>{bar} {pct}</code>\n"
+                    f"✨ <i>{desc}</i>"
+                )
+                send_api_request(
+                    "editMessageText",
+                    {
+                        "chat_id": chat_id,
+                        "message_id": status_msg_id,
+                        "text": stage_text,
+                        "parse_mode": "HTML",
+                    },
+                )
+
+        worker_thread.join(timeout=5)
+
+        if status_msg_id:
+            send_api_request(
+                "deleteMessage",
+                {"chat_id": chat_id, "message_id": status_msg_id},
+            )
+
+        if not fetch_result["ok"]:
+            err_msg = (
+                "╔══════════════════════════════╗\n"
+                "        ❌ <b>EXTRACTION FAILED</b> ❌\n"
+                "╚══════════════════════════════╝\n\n"
+                f"⚠️ <b>Error:</b> <code>{fetch_result['data']}</code>\n"
+                f"📢 <b>Channel:</b> {CHANNEL_LINK}"
+            )
+            send_api_request(
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": err_msg,
+                    "parse_mode": "HTML",
+                    "reply_markup": get_main_keyboard(),
+                },
+            )
+            return
+
+        html_bytes = fetch_result["data"].encode("utf-8")
+        safe_host = re.sub(r"[^A-Za-z0-9_-]", "_", urllib.parse.urlparse(text).netloc or "website")
+        out_filename = f"{safe_host}_extracted.html"
+        size_kb = round(len(html_bytes) / 1024, 2)
+
+        caption = (
+            "╔══════════════════════════════╗\n"
+            "      ✅ <b>HTML READY (VIP)</b> ✅\n"
+            "╚══════════════════════════════╝\n\n"
+            f"📁 <b>File:</b> <code>{out_filename}</code>\n"
+            f"📦 <b>Size:</b> <code>{size_kb} KB</code>\n"
+            f"👑 <b>By:</b> <b>{BRAND_NAME}</b>\n"
+            f"📢 <b>Channel:</b> {CHANNEL_LINK}"
+        )
+
+        send_api_request(
+            "sendDocument",
+            {
+                "chat_id": chat_id,
+                "caption": caption,
+                "parse_mode": "HTML",
+                "reply_markup": json.dumps(get_main_keyboard()),
+            },
+            files={"document": (out_filename, html_bytes)},
+        )
+        return
+
+    # Fallback text response
+    if text:
+        send_api_request(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": (
+                    "⚠️ <b>Kripya neeche diye gaye 4 buttons mein se chunein ya valid URL (https://...) bhejein.</b>\n"
+                    f"📢 <b>Channel:</b> {CHANNEL_LINK}"
+                ),
+                "parse_mode": "HTML",
+                "reply_markup": get_main_keyboard(),
+            },
+        )
+
+# ======================== POLLING LOOP ========================
+def run_polling_loop():
+    print(f"🤖 {BRAND_NAME} Bot Polling Started...")
+    offset = 0
+    while True:
         try:
-            while True:
-                await asyncio.sleep(3600)
-        finally:
-            await app.updater.stop()
-            await app.stop()
-            await app.shutdown()
+            updates = send_api_request("getUpdates", {"offset": offset, "timeout": 25})
+            if updates and updates.get("ok") and updates.get("result"):
+                for item in updates["result"]:
+                    offset = item["update_id"] + 1
+                    if "message" in item:
+                        handle_message(item["message"])
+        except KeyboardInterrupt:
+            break
+        except Exception as e:
+            print(f"Polling loop error: {e}")
+        time.sleep(1)
 
 def main():
-    threading.Thread(target=run_flask_server, daemon=True).start()
-    asyncio.run(run_bot())
+    init_db()
+    flask_thread = threading.Thread(target=run_flask, daemon=True)
+    flask_thread.start()
+    run_polling_loop()
 
 if __name__ == "__main__":
     main()
