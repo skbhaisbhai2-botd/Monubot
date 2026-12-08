@@ -18,8 +18,6 @@ from flask import Flask
 BOT_TOKEN = "9272942966:AAE4i5uCOgPqBqCtZ0df12Kqg4X9tU1VmX8"
 ADMIN_ID = 7741897793
 CHANNEL_LINK = "https://t.me/+avZJX9ssyQc5MzI9"
-WIN_99_LINK = "https://cosmofeed.com/ps/6acee92cebe5600013b73f00"
-DEFAULT_GAME_URL = "https://www.91appq.com/#/register?invitationCode=747881278052"
 
 API_URL = "https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json"
 DATA_FILE = "prediction_history.json"
@@ -140,7 +138,6 @@ def get_remaining_seconds():
     return 60 if rem == 60 else max(1, rem)
 
 def build_next_period_like_html(latest_issue_str):
-    """HTML logic: prefix + (int(last_4_digits) + 1) zero-padded to 4 digits"""
     s = str(latest_issue_str).strip()
     if len(s) >= 4 and s[-4:].isdigit():
         prefix = s[:-4]
@@ -358,7 +355,7 @@ def update_global_prediction():
                 }
 
 # ===============================
-# 🎯 MESSAGES (WITH GAME PERIOD)
+# 🎯 MESSAGES (NO VIP HACK / NO GAME LINK)
 # ===============================
 def build_premium_signal():
     with state_lock:
@@ -389,12 +386,6 @@ def build_premium_signal():
 🔥 *Accuracy:* {p['confidence']}%
 
 ━━━━━━━━━━━━━━━━━━━━━━━━
-👑 *99% WIN VIP HACK*
-{WIN_99_LINK}
-
-🎮 *Game Link*
-{DEFAULT_GAME_URL}
-
 📢 *Telegram:* @ADITYAHACKER13
 🔗 {CHANNEL_LINK}
 ━━━━━━━━━━━━━━━━━━━━━━━━
@@ -419,23 +410,27 @@ def build_stats_text():
 """.strip()
 
 def build_history_text():
-    if not history_list:
+    with state_lock:
+        hist_snapshot = list(history_list[:15])
+        active_period = current_pred.get("period_full") or "SYNCING..."
+
+    if not hist_snapshot:
         return f"""
 📜 *PREDICTION LOGS*
 ━━━━━━━━━━━━━━━━━━━━━━━━
 
-🆔 *Active Period:* `{current_pred.get('period_full') or 'SYNCING...'}`
+🆔 *Active Period:* `{active_period}`
 ⏳ *No history yet.*
 
-Prediction start karo, result aane ke baad yahan dikhega.
+Prediction start karo, result aane ke baad yahan turant dikhega.
 """.strip()
 
     lines = [
-        f"📜 *PREDICTION LOGS (Last 15)*",
-        f"🆔 *Next Period:* `{current_pred.get('period_full') or 'SYNCING...'}`",
+        "📜 *PREDICTION LOGS (Last 15)*",
+        f"🆔 *Next Period:* `{active_period}`",
         "━━━━━━━━━━━━━━━━━━━━━━━━\n"
     ]
-    for i, h in enumerate(history_list[:15], 1):
+    for i, h in enumerate(hist_snapshot, 1):
         if h["status"] == "JACKPOT":
             badge = "👑 JACKPOT"
         elif h["status"] == "WIN":
@@ -469,7 +464,6 @@ def prediction_worker(chat_id, channel_id=None):
                     types.InlineKeyboardButton("📜 History", callback_data="show_history"),
                     types.InlineKeyboardButton("📢 Channel", url=CHANNEL_LINK)
                 )
-                markup.row(types.InlineKeyboardButton("👑 99% WIN HACK", url=WIN_99_LINK))
 
                 msg_text = build_premium_signal()
                 bot.send_message(chat_id, msg_text, reply_markup=markup, disable_web_page_preview=True)
@@ -592,9 +586,11 @@ def callbacks(call):
         if call.data == "copy_sig":
             bot.answer_callback_query(call.id, "✅ Long press karke message copy kar lo!", show_alert=False)
         elif call.data == "show_stats":
+            update_global_prediction()
             bot.answer_callback_query(call.id)
             bot.send_message(call.message.chat.id, build_stats_text())
         elif call.data == "show_history":
+            update_global_prediction()
             bot.answer_callback_query(call.id)
             bot.send_message(call.message.chat.id, build_history_text())
     except Exception as e:
@@ -609,7 +605,7 @@ def background_updater():
             update_global_prediction()
         except Exception as e:
             print(f"[Background Error] {e}")
-        time.sleep(2.5)
+        time.sleep(1.5)
 
 # ===============================
 # ▶️ RUN BOT + FLASK 24/7
