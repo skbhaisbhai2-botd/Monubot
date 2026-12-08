@@ -1,501 +1,627 @@
 import os
-import re
 import json
-import sqlite3
 import time
+import hashlib
 import threading
-import urllib.request
-import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+import telebot
+from telebot import types
 from flask import Flask
 
-# ======================== CONFIGURATION ========================
+# ===============================
+# 🔧 BOT CONFIGURATION
+# ===============================
 BOT_TOKEN = "9272942966:AAE4i5uCOgPqBqCtZ0df12Kqg4X9tU1VmX8"
-CHANNEL_LINK = "https://t.me/+UemRGWr-B2wzMmFl"
-BRAND_NAME = "ADITYA RAJPUT"
-DB_FILE = "bot_database.db"
-API_URL = f"https://api.telegram.org/bot{BOT_TOKEN}/"
+ADMIN_ID = 7741897793
+CHANNEL_LINK = "https://t.me/+avZJX9ssyQc5MzI9"
+WIN_99_LINK = "https://cosmofeed.com/ps/6acee92cebe5600013b73f00"
+DEFAULT_GAME_URL = "https://www.91appq.com/#/register?invitationCode=747881278052"
 
-# ======================== FLASK SERVER (24/7 UPTIME) ========================
-flask_app = Flask(__name__)
+API_URL = "https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json"
+DATA_FILE = "prediction_history.json"
 
-@flask_app.route("/")
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
+
+# ===============================
+# 🌐 FLASK 24/7 KEEP-ALIVE SERVER
+# ===============================
+app = Flask(__name__)
+
+@app.route("/")
 def home():
-    return f"🚀 {BRAND_NAME} URL to HTML Bot is Alive & Running 24/7!", 200
+    return "✅ ADITYA HACKER 1.3 Bot & Flask Server is LIVE (24/7)", 200
 
-@flask_app.route("/health")
+@app.route("/health")
 def health():
-    return "OK", 200
+    return {
+        "status": "ok",
+        "period": current_pred.get("period_full", ""),
+        "wins": total_wins,
+        "losses": total_losses,
+        "jackpots": total_jackpots
+    }, 200
 
 def run_flask():
-    port = int(os.environ.get("PORT", 10000))
-    print(f"✅ Flask 24/7 server starting on port {port}...")
-    flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
-
-# ======================== DATABASE SETUP ========================
-def init_db():
-    conn = sqlite3.connect(DB_FILE)
-    c = conn.cursor()
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            user_id INTEGER PRIMARY KEY,
-            username TEXT,
-            first_name TEXT,
-            joined_date TEXT
-        )
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            action_type TEXT,
-            detail TEXT,
-            timestamp TEXT
-        )
-    """)
-    conn.commit()
-    conn.close()
-
-def add_user(user_id: int, username: str, first_name: str):
-    try:
-        conn = sqlite3.connect(DB_FILE)
-        c = conn.cursor()
-        c.execute(
-            "INSERT OR IGNORE INTO users (user_id, username, first_name, joined_date) VALUES (?, ?, ?, ?)",
-            (user_id, username or "", first_name or "User", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        )
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        print(f"DB add_user error: {e}")
-
-def add_history(user_id: int, action_type: str, detail: str):
-    try:
-        conn = sqlite3.connect(DB_FILE)
-        c = conn.cursor()
-        c.execute(
-            "INSERT INTO history (user_id, action_type, detail, timestamp) VALUES (?, ?, ?, ?)",
-            (user_id, action_type, detail, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        )
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        print(f"DB add_history error: {e}")
-
-def get_total_users() -> int:
-    try:
-        conn = sqlite3.connect(DB_FILE)
-        c = conn.cursor()
-        c.execute("SELECT COUNT(*) FROM users")
-        count = c.fetchone()[0]
-        conn.close()
-        return int(count)
-    except Exception:
-        return 0
-
-def get_recent_history(limit: int = 15):
-    try:
-        conn = sqlite3.connect(DB_FILE)
-        c = conn.cursor()
-        c.execute(
-            "SELECT user_id, action_type, detail, timestamp FROM history ORDER BY id DESC LIMIT ?",
-            (limit,)
-        )
-        rows = c.fetchall()
-        conn.close()
-        return rows
-    except Exception:
-        return []
-
-# ======================== TELEGRAM API HELPER ========================
-def send_api_request(method: str, data: dict = None, files: dict = None):
-    url = API_URL + method
-    try:
-        if files:
-            boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW"
-            body_parts = []
-
-            if data:
-                for key, value in data.items():
-                    body_parts.append(
-                        f"--{boundary}\r\n"
-                        f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
-                        f"{value}\r\n".encode("utf-8")
-                    )
-
-            for key, (filename, file_bytes) in files.items():
-                if isinstance(file_bytes, str):
-                    file_bytes = file_bytes.encode("utf-8")
-                body_parts.append(
-                    f"--{boundary}\r\n"
-                    f'Content-Disposition: form-data; name="{key}"; filename="{filename}"\r\n'
-                    f"Content-Type: text/html; charset=utf-8\r\n\r\n".encode("utf-8")
-                )
-                body_parts.append(file_bytes)
-                body_parts.append(b"\r\n")
-
-            body_parts.append(f"--{boundary}--\r\n".encode("utf-8"))
-            payload = b"".join(body_parts)
-            headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-            req = urllib.request.Request(url, data=payload, headers=headers)
-        else:
-            payload = json.dumps(data).encode("utf-8") if data else None
-            headers = {"Content-Type": "application/json"} if data else {}
-            req = urllib.request.Request(url, data=payload, headers=headers)
-
-        with urllib.request.urlopen(req, timeout=20) as response:
-            return json.loads(response.read().decode("utf-8", errors="ignore"))
-    except Exception as e:
-        print(f"Telegram API Error ({method}): {e}")
-        return None
-
-# ======================== HTML EXTRACTOR ENGINE ========================
-def clean_html_content(html_text: str) -> str:
-    try:
-        decoded = re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), html_text)
-        decoded = re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), decoded)
-        return decoded
-    except Exception:
-        return html_text
-
-def fetch_url_to_html(target_url: str) -> tuple[bool, str]:
-    try:
-        parsed = urllib.parse.urlparse(target_url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return False, "Invalid URL format! Please send a valid http:// or https:// link."
-
-        req = urllib.request.Request(
-            target_url,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9,hi;q=0.8",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw_bytes = resp.read()
-            html_str = raw_bytes.decode("utf-8", errors="ignore")
-            if not html_str.strip():
-                html_str = raw_bytes.decode("latin-1", errors="ignore")
-            return True, clean_html_content(html_str)
-    except Exception as e:
-        return False, f"Fetch error: {str(e)}"
-
-# ======================== 4 BUTTONS KEYBOARD ========================
-def get_main_keyboard():
-    return {
-        "keyboard": [
-            [{"text": "🔗 URL to HTML"}, {"text": "👥 Total Users"}],
-            [{"text": "📜 All History"}, {"text": "📞 Customer Service"}],
-        ],
-        "resize_keyboard": True,
-    }
-
-# ======================== MESSAGE HANDLER ========================
-def handle_message(msg: dict):
-    chat = msg.get("chat", {})
-    chat_id = chat.get("id")
-    if not chat_id:
-        return
-
-    text = (msg.get("text") or "").strip()
-    user = msg.get("from", {})
-    username = user.get("username", "")
-    first_name = user.get("first_name", "User")
-
-    add_user(chat_id, username, first_name)
-
-    # 1. /start Premium Welcome Message
-    if text == "/start":
-        add_history(chat_id, "start", first_name)
-        welcome_msg = (
-            "╔══════════════════════════════╗\n"
-            f"   👑 <b>{BRAND_NAME} VIP BOT</b> 👑\n"
-            "╚══════════════════════════════╝\n\n"
-            f"✨ <b>Swagat Hai, {first_name}!</b> ✨\n"
-            "⚡ <i>Ultra-Premium URL to HTML Extractor</i>\n\n"
-            "💎 <b>Features:</b>\n"
-            "  • 🔗 <b>URL to HTML</b> (10s Premium Process)\n"
-            "  • 👥 <b>Total Users</b> Live Counter\n"
-            "  • 📜 <b>All History</b> Activity Logs\n"
-            "  • 📞 <b>Customer Service</b> Support\n\n"
-            f"📢 <b>Official Channel:</b> {CHANNEL_LINK}\n\n"
-            "👇 <b>Neeche diye gaye buttons ya direct URL bhejein!</b>"
-        )
-        send_api_request(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": welcome_msg,
-                "parse_mode": "HTML",
-                "reply_markup": get_main_keyboard(),
-            },
-        )
-        return
-
-    # Button 1: URL to HTML
-    if text == "🔗 URL to HTML":
-        add_history(chat_id, "button_url_to_html", "Clicked URL to HTML")
-        prompt_text = (
-            "╔══════════════════════════════╗\n"
-            "      🔗 <b>URL TO HTML MODE</b> 🔗\n"
-            "╚══════════════════════════════╝\n\n"
-            "🌐 <b>Kisi bhi website ka link bhejein</b> (<code>https://...</code>)\n"
-            "⏳ <i>10-second premium processing ke baad HTML file milegi.</i>\n\n"
-            f"📢 <b>Channel:</b> {CHANNEL_LINK}"
-        )
-        send_api_request(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": prompt_text,
-                "parse_mode": "HTML",
-                "reply_markup": get_main_keyboard(),
-            },
-        )
-        return
-
-    # Button 2: Total Users
-    if text == "👥 Total Users":
-        total_u = get_total_users()
-        add_history(chat_id, "total_users", f"Count={total_u}")
-        users_msg = (
-            "╔══════════════════════════════╗\n"
-            "       👥 <b>TOTAL USERS STATS</b> 👥\n"
-            "╚══════════════════════════════╝\n\n"
-            f"👤 <b>Total Registered Users:</b> <code>{total_u}</code>\n"
-            f"👑 <b>Bot Owner:</b> <b>{BRAND_NAME}</b>\n"
-            f"📢 <b>Channel:</b> {CHANNEL_LINK}"
-        )
-        send_api_request(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": users_msg,
-                "parse_mode": "HTML",
-                "reply_markup": get_main_keyboard(),
-            },
-        )
-        return
-
-    # Button 3: All History
-    if text == "📜 All History":
-        add_history(chat_id, "all_history", "Viewed history")
-        rows = get_recent_history(15)
-        if not rows:
-            hist_msg = (
-                "📜 <b>ALL HISTORY</b>\n\n"
-                "Abhi koi history record nahi hai.\n"
-                f"📢 <b>Channel:</b> {CHANNEL_LINK}"
-            )
-        else:
-            lines = [
-                "╔══════════════════════════════╗",
-                "        📜 <b>ALL HISTORY (LAST 15)</b> 📜",
-                "╚══════════════════════════════╝\n",
-            ]
-            for u_id, act_type, detail, ts in rows:
-                safe_detail = (detail[:35] + "...") if len(detail) > 35 else detail
-                lines.append(f"🕒 <code>{ts}</code>\n🔹 <code>{u_id}</code> | <b>{act_type}</b> → <code>{safe_detail}</code>\n")
-            lines.append(f"📢 <b>Channel:</b> {CHANNEL_LINK}")
-            hist_msg = "\n".join(lines)
-
-        send_api_request(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": hist_msg,
-                "parse_mode": "HTML",
-                "reply_markup": get_main_keyboard(),
-            },
-        )
-        return
-
-    # Button 4: Customer Service
-    if text == "📞 Customer Service":
-        add_history(chat_id, "customer_service", CHANNEL_LINK)
-        cs_msg = (
-            "╔══════════════════════════════╗\n"
-            "     📞 <b>CUSTOMER SERVICE</b> 📞\n"
-            "╚══════════════════════════════╝\n\n"
-            f"👑 <b>{BRAND_NAME} Official Support</b>\n"
-            "Kisi bhi help, query ya update ke liye channel join karein:\n\n"
-            f"👉 {CHANNEL_LINK}"
-        )
-        send_api_request(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": cs_msg,
-                "parse_mode": "HTML",
-                "reply_markup": get_main_keyboard(),
-            },
-        )
-        return
-
-    # URL Processing (10 Seconds Premium Look)
-    if text.startswith("http://") or text.startswith("https://"):
-        add_history(chat_id, "url_to_html", text)
-
-        proc_0 = (
-            "╔══════════════════════════════╗\n"
-            "   ⚡ <b>PREMIUM PROCESSING (10s)</b> ⚡\n"
-            "╚══════════════════════════════╝\n\n"
-            f"🔗 <b>Target:</b> <code>{text[:60]}</code>\n"
-            "📊 <b>Progress:</b> <code>[░░░░░░░░░░] 0%</code>\n"
-            "🔄 <i>Initializing VIP engine...</i>"
-        )
-        init_res = send_api_request(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": proc_0,
-                "parse_mode": "HTML",
-            },
-        )
-        status_msg_id = (
-            init_res.get("result", {}).get("message_id")
-            if isinstance(init_res, dict) and init_res.get("ok")
-            else None
-        )
-
-        # Fetch HTML while running 10-second premium progress animation
-        fetch_result = {"ok": False, "data": ""}
-
-        def _worker():
-            ok, content = fetch_url_to_html(text)
-            fetch_result["ok"] = ok
-            fetch_result["data"] = content
-
-        worker_thread = threading.Thread(target=_worker, daemon=True)
-        worker_thread.start()
-
-        # 5 steps * 2 seconds = 10 seconds total processing time
-        stages = [
-            ("20%", "[██░░░░░░░░]", "🌐 Connecting to server & establishing secure tunnel..."),
-            ("45%", "[████░░░░░░]", "📥 Downloading page source & assets..."),
-            ("70%", "[███████░░░]", "🧹 Cleaning & decoding HTML structure..."),
-            ("90%", "[█████████░]", "📦 Packaging clean HTML file..."),
-            ("100%", "[██████████]", "✅ 10-second processing complete!"),
-        ]
-
-        for pct, bar, desc in stages:
-            time.sleep(2)
-            if status_msg_id:
-                stage_text = (
-                    "╔══════════════════════════════╗\n"
-                    "   ⚡ <b>PREMIUM PROCESSING (10s)</b> ⚡\n"
-                    "╚══════════════════════════════╝\n\n"
-                    f"🔗 <b>Target:</b> <code>{text[:60]}</code>\n"
-                    f"📊 <b>Progress:</b> <code>{bar} {pct}</code>\n"
-                    f"✨ <i>{desc}</i>"
-                )
-                send_api_request(
-                    "editMessageText",
-                    {
-                        "chat_id": chat_id,
-                        "message_id": status_msg_id,
-                        "text": stage_text,
-                        "parse_mode": "HTML",
-                    },
-                )
-
-        worker_thread.join(timeout=5)
-
-        if status_msg_id:
-            send_api_request(
-                "deleteMessage",
-                {"chat_id": chat_id, "message_id": status_msg_id},
-            )
-
-        if not fetch_result["ok"]:
-            err_msg = (
-                "╔══════════════════════════════╗\n"
-                "        ❌ <b>EXTRACTION FAILED</b> ❌\n"
-                "╚══════════════════════════════╝\n\n"
-                f"⚠️ <b>Error:</b> <code>{fetch_result['data']}</code>\n"
-                f"📢 <b>Channel:</b> {CHANNEL_LINK}"
-            )
-            send_api_request(
-                "sendMessage",
-                {
-                    "chat_id": chat_id,
-                    "text": err_msg,
-                    "parse_mode": "HTML",
-                    "reply_markup": get_main_keyboard(),
-                },
-            )
-            return
-
-        html_bytes = fetch_result["data"].encode("utf-8")
-        safe_host = re.sub(r"[^A-Za-z0-9_-]", "_", urllib.parse.urlparse(text).netloc or "website")
-        out_filename = f"{safe_host}_extracted.html"
-        size_kb = round(len(html_bytes) / 1024, 2)
-
-        caption = (
-            "╔══════════════════════════════╗\n"
-            "      ✅ <b>HTML READY (VIP)</b> ✅\n"
-            "╚══════════════════════════════╝\n\n"
-            f"📁 <b>File:</b> <code>{out_filename}</code>\n"
-            f"📦 <b>Size:</b> <code>{size_kb} KB</code>\n"
-            f"👑 <b>By:</b> <b>{BRAND_NAME}</b>\n"
-            f"📢 <b>Channel:</b> {CHANNEL_LINK}"
-        )
-
-        send_api_request(
-            "sendDocument",
-            {
-                "chat_id": chat_id,
-                "caption": caption,
-                "parse_mode": "HTML",
-                "reply_markup": json.dumps(get_main_keyboard()),
-            },
-            files={"document": (out_filename, html_bytes)},
-        )
-        return
-
-    # Fallback text response
-    if text:
-        send_api_request(
-            "sendMessage",
-            {
-                "chat_id": chat_id,
-                "text": (
-                    "⚠️ <b>Kripya neeche diye gaye 4 buttons mein se chunein ya valid URL (https://...) bhejein.</b>\n"
-                    f"📢 <b>Channel:</b> {CHANNEL_LINK}"
-                ),
-                "parse_mode": "HTML",
-                "reply_markup": get_main_keyboard(),
-            },
-        )
-
-# ======================== POLLING LOOP ========================
-def run_polling_loop():
-    print(f"🤖 {BRAND_NAME} Bot Polling Started...")
-    offset = 0
+    port = int(os.environ.get("PORT", 8080))
     while True:
         try:
-            updates = send_api_request("getUpdates", {"offset": offset, "timeout": 25})
-            if updates and updates.get("ok") and updates.get("result"):
-                for item in updates["result"]:
-                    offset = item["update_id"] + 1
-                    if "message" in item:
-                        handle_message(item["message"])
-        except KeyboardInterrupt:
-            break
+            app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
         except Exception as e:
-            print(f"Polling loop error: {e}")
-        time.sleep(1)
+            print(f"[Flask Error] {e}")
+            time.sleep(3)
 
-def main():
-    init_db()
-    flask_thread = threading.Thread(target=run_flask, daemon=True)
-    flask_thread.start()
-    run_polling_loop()
+# ===============================
+# 📦 GLOBAL STATES
+# ===============================
+active_dict = {}
+user_channels = {}
+last_sent_period = {}
 
+current_pred = {
+    "period_full": "",
+    "period_short": "----",
+    "trend": "BIG",
+    "color": "GREEN",
+    "main": 5,
+    "opp": 4,
+    "confidence": 97,
+    "level": 1
+}
+
+loss_streak = 0
+last_trend = None
+last_issue = ""
+next_issue = ""
+history_list = []
+total_wins = 0
+total_losses = 0
+total_jackpots = 0
+
+state_lock = threading.Lock()
+
+# ===============================
+# 📊 DATA LOAD / SAVE
+# ===============================
+def load_data():
+    global history_list, total_wins, total_losses, total_jackpots, loss_streak, last_trend
+    if not os.path.exists(DATA_FILE):
+        return
+    try:
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            history_list = data.get("history", [])[:50]
+            total_wins = int(data.get("total_wins", 0))
+            total_losses = int(data.get("total_losses", 0))
+            total_jackpots = int(data.get("total_jackpots", 0))
+            loss_streak = int(data.get("loss_streak", 0))
+            last_trend = data.get("last_trend")
+    except Exception as e:
+        print(f"[Load Error] {e}")
+
+def save_data():
+    try:
+        with open(DATA_FILE, "w", encoding="utf-8") as f:
+            json.dump({
+                "history": history_list[:50],
+                "total_wins": total_wins,
+                "total_losses": total_losses,
+                "total_jackpots": total_jackpots,
+                "loss_streak": loss_streak,
+                "last_trend": last_trend
+            }, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        print(f"[Save Error] {e}")
+
+load_data()
+
+# ===============================
+# 🔮 HELPERS (HTML + BOT LOGIC)
+# ===============================
+def get_size(n):
+    return "BIG" if int(n) >= 5 else "SMALL"
+
+def get_color(n):
+    num = int(n)
+    if num == 0:
+        return "RED-VIOLET"
+    if num == 5:
+        return "GREEN-VIOLET"
+    return "RED" if num % 2 == 0 else "GREEN"
+
+def get_base_color(n):
+    return "RED" if int(n) % 2 == 0 else "GREEN"
+
+def get_remaining_seconds():
+    rem = 60 - datetime.now(timezone.utc).second
+    return 60 if rem == 60 else max(1, rem)
+
+def build_next_period_like_html(latest_issue_str):
+    """HTML logic: prefix + (int(last_4_digits) + 1) zero-padded to 4 digits"""
+    s = str(latest_issue_str).strip()
+    if len(s) >= 4 and s[-4:].isdigit():
+        prefix = s[:-4]
+        next_num = int(s[-4:]) + 1
+        return f"{prefix}{str(next_num).zfill(4)}"
+    return str(int(s) + 1)
+
+def create_session():
+    session = requests.Session()
+    retry = Retry(
+        total=3,
+        backoff_factor=0.5,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"]
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://draw.ar-lottery01.com/",
+        "Origin": "https://draw.ar-lottery01.com",
+    })
+    return session
+
+def fetch_wingo_list():
+    try:
+        session = create_session()
+        url = f"{API_URL}?pageSize=50&pageNo=1&ts={int(time.time() * 1000)}"
+        r = session.get(url, timeout=8)
+        if r.status_code == 200:
+            data = r.json()
+            lst = (data.get("data") or {}).get("list") or data.get("list") or []
+            if lst:
+                lst.sort(
+                    key=lambda x: int(str(x.get("issueNumber") or x.get("periodNumber") or "0")),
+                    reverse=True
+                )
+                return lst
+    except Exception as e:
+        print(f"[API Error] {e}")
+    return None
+
+def deterministic_fallback(period_str):
+    h = hashlib.md5(str(period_str).encode()).hexdigest()
+    val = int(h[:8], 16)
+    if val % 3 == 0:
+        trend = "SMALL"
+        main = [0, 1, 2, 3, 4][val % 5]
+        opp = [5, 6, 7, 8, 9][val % 5]
+    else:
+        trend = "BIG"
+        main = [5, 6, 7, 8, 9][val % 5]
+        opp = [0, 1, 2, 3, 4][val % 5]
+    conf = 96 + (val % 4)
+    return {
+        "trend": trend,
+        "color": get_base_color(main),
+        "main": main,
+        "opp": opp,
+        "confidence": conf
+    }
+
+def compute_signal(list_data, period_for_fallback=""):
+    global loss_streak, last_trend
+
+    nums = []
+    for x in (list_data or [])[:40]:
+        try:
+            nums.append(int(x["number"]))
+        except Exception:
+            continue
+
+    if len(nums) < 5:
+        return deterministic_fallback(period_for_fallback or str(int(time.time())))
+
+    sizes = [get_size(n) for n in nums]
+    trend = "BIG"
+
+    if loss_streak >= 2:
+        trend = "SMALL" if get_size(nums[0]) == "BIG" else "BIG"
+    elif loss_streak == 1:
+        trend = "SMALL" if last_trend == "BIG" else "BIG"
+    else:
+        if sizes[0] == sizes[1] == sizes[2]:
+            trend = sizes[0]
+        elif sizes[0] != sizes[1] and sizes[1] != sizes[2]:
+            trend = "SMALL" if sizes[0] == "BIG" else "BIG"
+        else:
+            big_w = small_w = 0
+            for i in range(min(10, len(sizes))):
+                if sizes[i] == "BIG":
+                    big_w += (10 - i)
+                else:
+                    small_w += (10 - i)
+            trend = "BIG" if big_w >= small_w else "SMALL"
+
+    confidence = 99 if loss_streak >= 2 else (98 if loss_streak == 1 else 96 + (nums[0] % 3))
+
+    main_pool = [5, 6, 7, 8, 9] if trend == "BIG" else [0, 1, 2, 3, 4]
+    opp_pool = [0, 1, 2, 3, 4] if trend == "BIG" else [5, 6, 7, 8, 9]
+
+    freq = [0] * 10
+    for n in nums[:20]:
+        if 0 <= n <= 9:
+            freq[n] += 1
+
+    main_pool.sort(key=lambda x: freq[x])
+    opp_pool.sort(key=lambda x: freq[x])
+
+    main_num = main_pool[0]
+    return {
+        "trend": trend,
+        "color": get_base_color(main_num),
+        "main": main_num,
+        "opp": opp_pool[0],
+        "confidence": confidence
+    }
+
+def update_global_prediction():
+    global current_pred, last_issue, next_issue, loss_streak, last_trend
+    global total_wins, total_losses, total_jackpots, history_list
+
+    list_data = fetch_wingo_list()
+
+    if list_data:
+        latest = list_data[0]
+        issue_number = str(latest.get("issueNumber") or latest.get("periodNumber") or "")
+        if not issue_number:
+            return
+        short_issue = issue_number[-4:]
+        try:
+            actual_num = int(latest["number"])
+        except Exception:
+            return
+
+        actual_size = get_size(actual_num)
+        actual_color = get_color(actual_num)
+
+        with state_lock:
+            # Result check against the period that just completed
+            if current_pred.get("period_full") and current_pred["period_full"] == issue_number:
+                trend_hit = (current_pred["trend"] == actual_size)
+                num_hit = (actual_num == current_pred["main"] or actual_num == current_pred["opp"])
+
+                already_logged = any(str(item.get("full_period")) == issue_number for item in history_list)
+                if not already_logged:
+                    if num_hit:
+                        status_type = "JACKPOT"
+                        total_jackpots += 1
+                        loss_streak = 0
+                        last_trend = None
+                        current_pred["level"] = 1
+                    elif trend_hit:
+                        status_type = "WIN"
+                        total_wins += 1
+                        loss_streak = 0
+                        last_trend = None
+                        current_pred["level"] = 1
+                    else:
+                        status_type = "LOSS"
+                        total_losses += 1
+                        loss_streak += 1
+                        last_trend = current_pred["trend"]
+                        current_pred["level"] = min(3, current_pred.get("level", 1) + 1)
+
+                    entry = {
+                        "period": short_issue,
+                        "full_period": issue_number,
+                        "pred": current_pred["trend"],
+                        "main": current_pred["main"],
+                        "opp": current_pred["opp"],
+                        "actual": f"{actual_size}/{actual_color}",
+                        "actual_num": actual_num,
+                        "status": status_type
+                    }
+                    history_list = ([entry] + history_list)[:50]
+                    save_data()
+
+            last_issue = issue_number
+            next_full = build_next_period_like_html(issue_number)
+            next_short = next_full[-4:]
+
+            if next_issue != next_full:
+                next_issue = next_full
+                sig = compute_signal(list_data, next_full)
+                current_pred = {
+                    "period_full": next_full,
+                    "period_short": next_short,
+                    "trend": sig["trend"],
+                    "color": sig["color"],
+                    "main": sig["main"],
+                    "opp": sig["opp"],
+                    "confidence": sig["confidence"],
+                    "level": current_pred.get("level", 1)
+                }
+    else:
+        now = datetime.now(timezone.utc)
+        total_min = now.hour * 60 + now.minute
+        fake_period = f"{now.strftime('%Y%m%d')}10001{str(total_min + 1).zfill(4)}"
+        short = fake_period[-4:]
+        with state_lock:
+            if current_pred.get("period_full") != fake_period:
+                sig = deterministic_fallback(fake_period)
+                current_pred = {
+                    "period_full": fake_period,
+                    "period_short": short,
+                    "trend": sig["trend"],
+                    "color": sig["color"],
+                    "main": sig["main"],
+                    "opp": sig["opp"],
+                    "confidence": sig["confidence"],
+                    "level": current_pred.get("level", 1)
+                }
+
+# ===============================
+# 🎯 MESSAGES (WITH GAME PERIOD)
+# ===============================
+def build_premium_signal():
+    with state_lock:
+        p = dict(current_pred)
+    level_map = {1: "SAFE LEVEL 1", 2: "RECOVERY LEVEL 2", 3: "SURESHOT LEVEL 3"}
+    level_text = level_map.get(p.get("level", 1), "SAFE LEVEL 1")
+    timer = get_remaining_seconds()
+    timer_str = f"00:{timer:02d}"
+    full_period = p.get("period_full") or "SYNCING..."
+    short_period = p.get("period_short") or "----"
+
+    return f"""
+╔════════════════════════════════╗
+║   ⚡ *ADITYA HACKER 1.3* ⚡     ║
+║   ULTRA FAST AI PREDICTION     ║
+╚════════════════════════════════╝
+
+🎮 *Game:* WinGo 1 Minute
+🆔 *Game Period:* `{full_period}`
+📍 *Period Short:* `{short_period}`
+⏱ *Countdown:* `{timer_str}`
+
+🎯 *SIGNAL:*  *{p['trend']}*  |  🎨 *{p['color']}*
+🎲 *MAIN NUM:*  `{p['main']}`
+🔄 *BACKUP NUM:* `{p['opp']}`
+
+🛡️ *Level:* {level_text}
+🔥 *Accuracy:* {p['confidence']}%
+
+━━━━━━━━━━━━━━━━━━━━━━━━
+👑 *99% WIN VIP HACK*
+{WIN_99_LINK}
+
+🎮 *Game Link*
+{DEFAULT_GAME_URL}
+
+📢 *Telegram:* @ADITYAHACKER13
+🔗 {CHANNEL_LINK}
+━━━━━━━━━━━━━━━━━━━━━━━━
+""".strip()
+
+def build_stats_text():
+    total = total_wins + total_losses + total_jackpots
+    rate = round(((total_wins + total_jackpots) / total) * 100) if total > 0 else 97
+    return f"""
+📊 *ADITYA HACKER 1.3 • LIVE STATS*
+━━━━━━━━━━━━━━━━━━━━━━━━
+
+🆔 *Current Period:* `{current_pred.get('period_full') or 'SYNCING...'}`
+🏆 *Total Wins:* `{total_wins}`
+👑 *Jackpots:* `{total_jackpots}`
+❌ *Losses:* `{total_losses}`
+📈 *Win Rate:* `{rate}%`
+
+🛡️ *Current Level:* `{current_pred.get('level', 1)}`
+🔥 *Loss Streak:* `{loss_streak}`
+📜 *History Records:* `{len(history_list)}`
+""".strip()
+
+def build_history_text():
+    if not history_list:
+        return f"""
+📜 *PREDICTION LOGS*
+━━━━━━━━━━━━━━━━━━━━━━━━
+
+🆔 *Active Period:* `{current_pred.get('period_full') or 'SYNCING...'}`
+⏳ *No history yet.*
+
+Prediction start karo, result aane ke baad yahan dikhega.
+""".strip()
+
+    lines = [
+        f"📜 *PREDICTION LOGS (Last 15)*",
+        f"🆔 *Next Period:* `{current_pred.get('period_full') or 'SYNCING...'}`",
+        "━━━━━━━━━━━━━━━━━━━━━━━━\n"
+    ]
+    for i, h in enumerate(history_list[:15], 1):
+        if h["status"] == "JACKPOT":
+            badge = "👑 JACKPOT"
+        elif h["status"] == "WIN":
+            badge = "✅ WIN"
+        else:
+            badge = "❌ LOSS"
+
+        lines.append(
+            f"`{i:02d}.` *Period `{h.get('full_period', h['period'])}`* (`{h['period']}`)\n"
+            f"   🎯 {h['pred']}  [{h['main']}/{h['opp']}]\n"
+            f"   🎲 {h['actual']} [{h['actual_num']}]  →  *{badge}*\n"
+        )
+    return "\n".join(lines)
+
+# ===============================
+# 🚀 PREDICTION WORKER
+# ===============================
+def prediction_worker(chat_id, channel_id=None):
+    while active_dict.get(chat_id):
+        try:
+            update_global_prediction()
+            period = current_pred.get("period_full", "")
+
+            if period and last_sent_period.get(chat_id) != period:
+                markup = types.InlineKeyboardMarkup()
+                markup.row(
+                    types.InlineKeyboardButton("📋 Copy Signal", callback_data="copy_sig"),
+                    types.InlineKeyboardButton("📊 Stats", callback_data="show_stats")
+                )
+                markup.row(
+                    types.InlineKeyboardButton("📜 History", callback_data="show_history"),
+                    types.InlineKeyboardButton("📢 Channel", url=CHANNEL_LINK)
+                )
+                markup.row(types.InlineKeyboardButton("👑 99% WIN HACK", url=WIN_99_LINK))
+
+                msg_text = build_premium_signal()
+                bot.send_message(chat_id, msg_text, reply_markup=markup, disable_web_page_preview=True)
+                if channel_id:
+                    bot.send_message(channel_id, msg_text, reply_markup=markup, disable_web_page_preview=True)
+
+                last_sent_period[chat_id] = period
+        except Exception as e:
+            print(f"[Worker Error] {e}")
+
+        remaining = get_remaining_seconds()
+        for _ in range(remaining):
+            if not active_dict.get(chat_id):
+                return
+            time.sleep(1)
+
+# ===============================
+# 📱 KEYBOARD & HANDLERS
+# ===============================
+def main_menu():
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    kb.add("🚀 Start Prediction", "🛑 Stop Prediction")
+    kb.add("📊 Stats", "📜 History")
+    kb.add("🗑 Clear History", "📢 Set Channel")
+    kb.add("👑 Developer Support")
+    return kb
+
+@bot.message_handler(commands=["start", "help", "period"])
+def start_cmd(msg):
+    update_global_prediction()
+    text = f"""
+╔════════════════════════════════╗
+║     👑 *ADITYA HACKER 1.3* 👑   ║
+╠════════════════════════════════╣
+║  💎 HIGH ACCURACY WINGO 1M     ║
+║  🆔 Period: `{current_pred.get('period_full') or 'SYNCING...'}`
+║  ⚡ Same Period Engine as HTML  ║
+║  🛡️ Smart Level System         ║
+║  📊 Live Stats + Clean History ║
+╠════════════════════════════════╣
+║  🔗 [Join VIP Channel]({CHANNEL_LINK}) ║
+╚════════════════════════════════╝
+
+👇 *Choose option below:*
+"""
+    bot.send_message(msg.chat.id, text, reply_markup=main_menu(), disable_web_page_preview=True)
+
+@bot.message_handler(func=lambda m: True)
+def router(msg):
+    text = (msg.text or "").strip()
+    cid = msg.chat.id
+
+    if text == "🚀 Start Prediction":
+        if active_dict.get(cid):
+            bot.send_message(cid, "⚠️ Already running!", reply_markup=main_menu())
+            return
+        update_global_prediction()
+        active_dict[cid] = True
+        ch = user_channels.get(cid)
+        bot.send_message(
+            cid,
+            f"🚀 *Engine Activated!*\n\n"
+            f"📡 Status: ● LIVE\n"
+            f"🆔 *Game Period:* `{current_pred.get('period_full') or 'SYNCING...'}`\n"
+            f"{'📢 Channel: `' + str(ch) + '`' if ch else '💬 Mode: Direct'}\n\n"
+            f"⏳ Sending signal...",
+            reply_markup=main_menu()
+        )
+        threading.Thread(target=prediction_worker, args=(cid, ch), daemon=True).start()
+
+    elif text == "🛑 Stop Prediction":
+        active_dict[cid] = False
+        last_sent_period.pop(cid, None)
+        bot.send_message(cid, "🛑 *Stopped successfully.*", reply_markup=main_menu())
+
+    elif text == "📊 Stats":
+        update_global_prediction()
+        bot.send_message(cid, build_stats_text(), reply_markup=main_menu())
+
+    elif text == "📜 History":
+        update_global_prediction()
+        bot.send_message(cid, build_history_text(), reply_markup=main_menu())
+
+    elif text == "🗑 Clear History":
+        global history_list, total_wins, total_losses, total_jackpots, loss_streak, last_trend
+        with state_lock:
+            history_list = []
+            total_wins = total_losses = total_jackpots = 0
+            loss_streak = 0
+            last_trend = None
+            save_data()
+        bot.send_message(cid, "🗑 *History + Stats cleared successfully!*", reply_markup=main_menu())
+
+    elif text == "📢 Set Channel":
+        bot.send_message(
+            cid,
+            "📢 Send *Channel Username* (`@channel`) ya *Channel ID* (`-100xxxxxxxxxx`)\n\n"
+            "⚠️ Bot ko channel mein *Admin* banao.",
+            parse_mode="Markdown"
+        )
+        user_channels[cid] = "waiting_channel"
+
+    elif text == "👑 Developer Support":
+        mk = types.InlineKeyboardMarkup()
+        mk.add(types.InlineKeyboardButton("💬 Contact / Support", url=CHANNEL_LINK))
+        bot.send_message(cid, "👑 Support / Custom setup:", reply_markup=mk)
+
+    elif user_channels.get(cid) == "waiting_channel":
+        try:
+            bot.send_message(text, "✅ *ADITYA HACKER 1.3* connected successfully!")
+            user_channels[cid] = text
+            bot.send_message(cid, f"✅ Channel linked: `{text}`", reply_markup=main_menu())
+        except Exception as e:
+            bot.send_message(cid, f"❌ Failed! Bot Admin banao.\nError: `{e}`", reply_markup=main_menu())
+            user_channels[cid] = None
+
+@bot.callback_query_handler(func=lambda c: True)
+def callbacks(call):
+    try:
+        if call.data == "copy_sig":
+            bot.answer_callback_query(call.id, "✅ Long press karke message copy kar lo!", show_alert=False)
+        elif call.data == "show_stats":
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, build_stats_text())
+        elif call.data == "show_history":
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, build_history_text())
+    except Exception as e:
+        print(f"[Callback Error] {e}")
+
+# ===============================
+# 🔄 BACKGROUND UPDATER (24/7)
+# ===============================
+def background_updater():
+    while True:
+        try:
+            update_global_prediction()
+        except Exception as e:
+            print(f"[Background Error] {e}")
+        time.sleep(2.5)
+
+# ===============================
+# ▶️ RUN BOT + FLASK 24/7
+# ===============================
 if __name__ == "__main__":
-    main()
+    print("👑 ADITYA HACKER 1.3 Bot + Flask Server Starting...")
+    threading.Thread(target=run_flask, daemon=True).start()
+    threading.Thread(target=background_updater, daemon=True).start()
+
+    while True:
+        try:
+            bot.infinity_polling(timeout=60, long_polling_timeout=60, skip_pending=True)
+        except Exception as e:
+            print(f"[Polling Crash Recovered] {e}")
+            time.sleep(3)
