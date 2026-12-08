@@ -31,7 +31,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "✅ ADITYA HACKER 1.3 Bot & Flask Server is LIVE (24/7)", 200
+    return "✅ ALEXA AGENT PANEL Bot & Flask Server is LIVE (24/7)", 200
 
 @app.route("/health")
 def health():
@@ -188,6 +188,7 @@ def deterministic_fallback(period_str):
     return {"trend": trend, "confidence": conf}
 
 def get_period_outcome_size(period_str, list_data=None):
+    """Returns real BIG/SMALL from API if available, else deterministic BIG/SMALL for completed period."""
     p_str = str(period_str).strip()
     if list_data:
         for row in list_data:
@@ -261,6 +262,7 @@ def compute_signal(list_data, period_for_fallback=""):
     return {"trend": trend, "confidence": conf}
 
 def record_real_result_locked(full_period, short_period, pred_trend, actual_size):
+    """Records a WIN ✅ or LOSS ❌ entry using BIG/SMALL result (no number)."""
     global history_list, total_wins, total_losses, loss_streak, last_trend, current_pred
 
     f_str = str(full_period).strip()
@@ -305,7 +307,7 @@ def broadcast_instant_result(entry):
     alert_text = (
         f"⚡ *ROUND RESULT UPDATE*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"{entry['period']} | {entry['prediction']} | {entry['result']} | *{entry['status_text']}*"
+        f"`{entry['period']}` | *{entry['prediction']}* | *{entry['result']}* | *{entry['status_text']}*"
     )
     recipients = set()
     for cid, is_active in list(active_dict.items()):
@@ -337,6 +339,7 @@ def update_global_prediction():
             next_full = build_next_period(issue_number)
             next_short = next_full[-4:] if len(next_full) >= 4 else next_full
 
+            # If active period changed to a new period, resolve previous period(s)
             prev_full = current_pred.get("period_full", "")
             if prev_full and prev_full != next_full:
                 prev_info = given_predictions.get(prev_full, {})
@@ -350,6 +353,7 @@ def update_global_prediction():
                         last_announced_key = key
                         new_entry = resolved
 
+            # Also resolve any earlier predictions in given_predictions that are now closed
             for f_p, p_info in list(given_predictions.items()):
                 if f_p != next_full and not any(str(h.get("full_period")) == f_p for h in history_list):
                     out_size = get_period_outcome_size(f_p, list_data)
@@ -407,6 +411,7 @@ def update_global_prediction():
                 given_predictions[fake_curr] = {"short": short_curr, "pred": sig["trend"]}
                 save_data()
 
+            # Ensure at least 1 initial completed record exists so history isn't blank
             if not history_list:
                 prev_min_period = f"{now.strftime('%Y%m%d')}10001{str(total_min).zfill(4)}"
                 prev_min_short = prev_min_period[-4:]
@@ -431,8 +436,8 @@ def build_premium_signal():
 
     return f"""
 ╔════════════════════════════════╗
-║   ⚡ *ADITYA HACKER 1.3* ⚡     ║
-║   ULTRA FAST AI PREDICTION     ║
+║   🏆 *ALEXA AGENT PANEL* 🏆     ║
+║    ALL GAME SERVER CONNECT  ║
 ╚════════════════════════════════╝
 
 🎮 *Game:* WinGo 1 Minute
@@ -440,13 +445,13 @@ def build_premium_signal():
 📍 *Period Short:* `{short_period}`
 ⏱ *Countdown:* `00:{timer:02d}`
 
-🎯 *SIGNAL:*  *{p['trend']}*
+💎 *SIGNAL:*  *{p['trend']}*
 
 🛡️ *Level:* {level_text}
 🔥 *Accuracy:* {p['confidence']}%
 
 ━━━━━━━━━━━━━━━━━━━━━━━━
-📢 *Telegram:* @ADITYAHACKER13
+📢 *Telegram:* ALEXA TRADER
 🔗 {CHANNEL_LINK}
 ━━━━━━━━━━━━━━━━━━━━━━━━
 """.strip()
@@ -464,7 +469,7 @@ def build_stats_text():
     rate = round((wins_val / total) * 100) if total > 0 else 100
 
     return f"""
-📊 *ADITYA HACKER 1.3 • LIVE STATS*
+📊 *ALEXA AGENT PANEL • LIVE STATS*
 ━━━━━━━━━━━━━━━━━━━━━━━━
 
 🆔 *Current Period:* `{period_val}`
@@ -485,18 +490,19 @@ def build_history_text():
     if not completed:
         return f"""
 📜 *STEP-BY-STEP HISTORY*
+━━━━━━━━━━━━━━━━━━━━━━━━
 🆔 *Active Period:* `{active_period}`
 
-Period | Prediction | Result
+`Period | Prediction | Result`
 ━━━━━━━━━━━━━━━━━━━━━━━━
-⏳ Result aate hi yahan *WIN ✅* / *LOSS ❌* dikhega.
+⏳ Result aate hi yahan step-by-step *WIN ✅* / *LOSS ❌* dikhega.
 """.strip()
 
     lines = [
         "📜 *STEP-BY-STEP HISTORY*",
         f"🆔 *Active Period:* `{active_period}`",
-        "",
-        "Period | Prediction | Result",
+        "━━━━━━━━━━━━━━━━━━━━━━━━",
+        "`Period | Prediction | Result`",
         "━━━━━━━━━━━━━━━━━━━━━━━━"
     ]
 
@@ -505,7 +511,7 @@ Period | Prediction | Result
         pred_val = h.get("prediction", "-")
         res_val = h.get("result", "-")
         status_label = "WIN ✅" if h.get("status") == "WIN" else "LOSS ❌"
-        lines.append(f"{p_short} | {pred_val} | {res_val} | *{status_label}*")
+        lines.append(f"`{p_short}` | *{pred_val}* | *{res_val}* | *{status_label}*")
 
     return "\n".join(lines)
 
@@ -564,7 +570,7 @@ def start_cmd(msg):
     user_name = msg.from_user.first_name if msg.from_user and msg.from_user.first_name else "VIP Member"
     text = f"""
 ╔════════════════════════════════╗
-║     👑 *ADITYA HACKER 1.3* 👑   ║
+║     👑 *ALEXA AGENT PANEL* 👑   ║
 ╠════════════════════════════════╣
 ║  ✨ *Welcome, {user_name}!*
 ║  💎 *VIP WINGO 1M SIGNAL ENGINE*
@@ -647,7 +653,7 @@ def router(msg):
 
     elif user_channels.get(cid) == "waiting_channel":
         try:
-            bot.send_message(text, "✅ *ADITYA HACKER 1.3* connected successfully!")
+            bot.send_message(text, "✅ *ALEXA AGENT PANEL* connected successfully!")
             user_channels[cid] = text
             bot.send_message(cid, f"✅ Channel linked: `{text}`", reply_markup=main_menu())
         except Exception as e:
@@ -685,7 +691,7 @@ def background_updater():
 # ▶️ RUN
 # ===============================
 if __name__ == "__main__":
-    print("👑 ADITYA HACKER 1.3 Bot Starting...")
+    print("🏆 ALEXA AGENT PANEL Bot Starting...")
     threading.Thread(target=run_flask, daemon=True).start()
     threading.Thread(target=background_updater, daemon=True).start()
 
@@ -695,3 +701,4 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"[Polling Crash Recovered] {e}")
             time.sleep(3)
+❌
