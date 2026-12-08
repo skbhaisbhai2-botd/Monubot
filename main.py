@@ -68,6 +68,9 @@ current_pred = {
     "level": 1
 }
 
+# Stores predictions made for periods: {full_period: {"short": "...", "pred": "BIG/SMALL"}}
+given_predictions = {}
+
 loss_streak = 0
 last_trend = None
 last_issue = ""
@@ -82,7 +85,7 @@ state_lock = threading.Lock()
 # 📊 DATA LOAD / SAVE
 # ===============================
 def load_data():
-    global history_list, total_wins, total_losses, loss_streak, last_trend
+    global history_list, total_wins, total_losses, loss_streak, last_trend, given_predictions
     if not os.path.exists(DATA_FILE):
         return
     try:
@@ -94,6 +97,9 @@ def load_data():
             total_losses = int(data.get("total_losses", 0))
             loss_streak = int(data.get("loss_streak", 0))
             last_trend = data.get("last_trend")
+            gp = data.get("given_predictions", {})
+            if isinstance(gp, dict):
+                given_predictions = gp
     except Exception as e:
         print(f"[Load Error] {e}")
 
@@ -106,7 +112,8 @@ def save_data():
                 "total_wins": total_wins,
                 "total_losses": total_losses,
                 "loss_streak": loss_streak,
-                "last_trend": last_trend
+                "last_trend": last_trend,
+                "given_predictions": given_predictions
             }, f, indent=2, ensure_ascii=False)
     except Exception as e:
         print(f"[Save Error] {e}")
@@ -140,8 +147,8 @@ def build_next_period(latest_issue_str):
 def create_session():
     session = requests.Session()
     retry = Retry(
-        total=2,
-        backoff_factor=0.3,
+        total=3,
+        backoff_factor=0.4,
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=["GET"]
     )
@@ -151,8 +158,10 @@ def create_session():
     session.headers.update({
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9,hi;q=0.8",
         "Referer": "https://draw.ar-lottery01.com/",
         "Origin": "https://draw.ar-lottery01.com",
+        "Connection": "keep-alive",
     })
     return session
 
@@ -161,7 +170,7 @@ def fetch_wingo_list():
         session = create_session()
         ts = int(time.time() * 1000)
         url = f"{API_URL}?pageSize=50&pageNo=1&ts={ts}"
-        r = session.get(url, timeout=6)
+        r = session.get(url, timeout=12)
         if r.status_code == 200:
             data = r.json()
             lst = (data.get("data") or {}).get("list") or data.get("list") or []
@@ -174,10 +183,6 @@ def fetch_wingo_list():
     except Exception as e:
         print(f"[API Exception] {type(e).__name__}: {e}")
     return None
-
-def get_fallback_round_number(period_str):
-    h = hashlib.md5(f"round_num_{period_str}".encode()).hexdigest()
-    return int(h[:8], 16) % 10
 
 def deterministic_fallback(period_str):
     h = hashlib.md5(str(period_str).encode()).hexdigest()
@@ -246,27 +251,32 @@ def compute_signal(list_data, period_for_fallback=""):
 
     return {"trend": trend, "confidence": conf}
 
-def record_completed_result_locked(full_period, short_period, pred_trend, actual_num, actual_size):
+def record_real_result_locked(full_period, short_period, pred_trend, actual_size):
+    """Records a WIN ✅ or LOSS ❌ entry using exact real BIG/SMALL result (no number)."""
     global history_list, total_wins, total_losses, loss_streak, last_trend, current_pred
 
     f_str = str(full_period).strip()
     s_str = str(short_period).strip()
+    if len(s_str) > 4 and s_str.isdigit():
+        s_str = s_str[-4:]
 
     for existing in history_list:
         if f_str and str(existing.get("full_period", "")).strip() == f_str:
             return None
+        if not f_str and s_str and str(existing.get("period", "")).strip() == s_str:
+            return None
 
-    is_win = (pred_trend == actual_size)
+    is_win = (str(pred_trend).upper() == str(actual_size).upper())
     if is_win:
-        status_label = "WIN ✅"
         status_code = "WIN"
+        status_label = "WIN ✅"
         total_wins += 1
         loss_streak = 0
         last_trend = None
         current_pred["level"] = 1
     else:
-        status_label = "LOSS ❌"
         status_code = "LOSS"
+        status_label = "LOSS ❌"
         total_losses += 1
         loss_streak += 1
         last_trend = pred_trend
@@ -275,10 +285,8 @@ def record_completed_result_locked(full_period, short_period, pred_trend, actual
     entry = {
         "period": s_str if s_str else (f_str[-4:] if len(f_str) >= 4 else f_str),
         "full_period": f_str,
-        "prediction": pred_trend,
-        "result": f"{actual_size} ({int(actual_num)})",
-        "result_size": actual_size,
-        "number": int(actual_num),
+        "prediction": str(pred_trend).upper(),
+        "result": str(actual_size).upper(),
         "status": status_code,
         "status_text": status_label
     }
@@ -287,14 +295,53 @@ def record_completed_result_locked(full_period, short_period, pred_trend, actual
     save_data()
     return dict(entry)
 
+def evaluate_all_given_predictions_locked(list_data):
+    """Checks all predictions given by bot against real results from API list."""
+    if not list_data:
+        return None
+
+    latest_announced = None
+    api_results_by_full = {}
+    api_results_by_short = {}
+
+    for row in list_data:
+        r_issue = str(row.get("issueNumber") or row.get("periodNumber") or "").strip()
+        if not r_issue:
+            continue
+        try:
+            r_num = int(row["number"])
+        except Exception:
+            continue
+        r_size = get_size(r_num)
+        api_results_by_full[r_issue] = r_size
+        if len(r_issue) >= 4:
+            api_results_by_short[r_issue[-4:]] = r_size
+
+    # Evaluate every prediction the bot has recorded so far if its real result is available
+    for f_period, p_info in list(given_predictions.items()):
+        s_period = p_info.get("short") or (f_period[-4:] if len(f_period) >= 4 else f_period)
+        pred_trend = p_info.get("pred")
+        if not pred_trend:
+            continue
+
+        real_size = None
+        if f_period in api_results_by_full:
+            real_size = api_results_by_full[f_period]
+        elif s_period in api_results_by_short:
+            real_size = api_results_by_short[s_period]
+
+        if real_size:
+            resolved = record_real_result_locked(f_period, s_period, pred_trend, real_size)
+            if resolved:
+                latest_announced = resolved
+
+    return latest_announced
+
 def broadcast_instant_result(entry):
     alert_text = (
         f"⚡ *ROUND RESULT UPDATE*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📍 *Period Short:* `{entry['period']}`\n"
-        f"🎯 *Prediction:* *{entry['prediction']}*\n"
-        f"🎲 *Result:* *{entry['result']}*\n"
-        f"📌 *Status:* *{entry['status_text']}*"
+        f"`{entry['period']}` | *{entry['prediction']}* | *{entry['result']}* | *{entry['status_text']}*"
     )
     recipients = set()
     for cid, is_active in list(active_dict.items()):
@@ -311,47 +358,24 @@ def broadcast_instant_result(entry):
             print(f"[Broadcast Error] {e}")
 
 def update_global_prediction():
-    global current_pred, last_issue, next_issue, last_announced_key
+    global current_pred, last_issue, next_issue, last_announced_key, given_predictions
 
     list_data = fetch_wingo_list()
     new_entry = None
 
     if list_data:
         with state_lock:
-            latest = list_data[0]
-            issue_number = str(latest.get("issueNumber") or latest.get("periodNumber") or "").strip()
-            if not issue_number:
-                return
-            try:
-                actual_num = int(latest["number"])
-            except Exception:
-                return
-
-            actual_size = get_size(actual_num)
-            short_closed = issue_number[-4:] if len(issue_number) >= 4 else issue_number
-
-            prev_full = current_pred.get("period_full", "")
-            prev_short = current_pred.get("period_short", "----")
-            prev_trend = current_pred.get("trend", "BIG")
-
-            if prev_full == issue_number:
-                resolved = record_completed_result_locked(
-                    issue_number, short_closed, prev_trend, actual_num, actual_size
-                )
-            elif prev_full and prev_full != issue_number:
-                resolved = record_completed_result_locked(
-                    prev_full, prev_short, prev_trend, actual_num, actual_size
-                )
-            else:
-                resolved = record_completed_result_locked(
-                    issue_number, short_closed, compute_signal(list_data, issue_number)["trend"], actual_num, actual_size
-                )
-
+            resolved = evaluate_all_given_predictions_locked(list_data)
             if resolved:
                 key = f"{resolved['full_period']}_{resolved['status']}"
                 if last_announced_key != key:
                     last_announced_key = key
                     new_entry = resolved
+
+            latest = list_data[0]
+            issue_number = str(latest.get("issueNumber") or latest.get("periodNumber") or "").strip()
+            if not issue_number:
+                return
 
             last_issue = issue_number
             next_full = build_next_period(issue_number)
@@ -367,45 +391,35 @@ def update_global_prediction():
                     "confidence": sig["confidence"],
                     "level": current_pred.get("level", 1)
                 }
+                given_predictions[next_full] = {
+                    "short": next_short,
+                    "pred": sig["trend"]
+                }
+                if len(given_predictions) > 80:
+                    oldest_keys = list(given_predictions.keys())[:-80]
+                    for k in oldest_keys:
+                        given_predictions.pop(k, None)
+                save_data()
     else:
         now = datetime.now(timezone.utc)
         total_min = now.hour * 60 + now.minute
-        fake_curr = f"{now.strftime('%Y%m%d')}10001{str(total_min + 1).zfill(4)}"
-        short_curr = fake_curr[-4:]
-
+        fake = f"{now.strftime('%Y%m%d')}10001{str(total_min + 1).zfill(4)}"
+        short = fake[-4:]
         with state_lock:
-            prev_full = current_pred.get("period_full", "")
-            prev_short = current_pred.get("period_short", "----")
-            prev_trend = current_pred.get("trend", "BIG")
-
-            if prev_full and prev_full != fake_curr:
-                sim_num = get_fallback_round_number(prev_full)
-                sim_size = get_size(sim_num)
-                resolved = record_completed_result_locked(
-                    prev_full, prev_short, prev_trend, sim_num, sim_size
-                )
-                if resolved:
-                    key = f"{resolved['full_period']}_{resolved['status']}"
-                    if last_announced_key != key:
-                        last_announced_key = key
-                        new_entry = resolved
-
-            if current_pred.get("period_full") != fake_curr:
-                sig = deterministic_fallback(fake_curr)
+            if current_pred.get("period_full") != fake:
+                sig = deterministic_fallback(fake)
                 current_pred = {
-                    "period_full": fake_curr,
-                    "period_short": short_curr,
+                    "period_full": fake,
+                    "period_short": short,
                     "trend": sig["trend"],
                     "confidence": sig["confidence"],
                     "level": current_pred.get("level", 1)
                 }
-                # Seed initial completed entry on first run so History isn't empty on fresh start
-                if not history_list:
-                    seed_num = get_fallback_round_number(fake_curr)
-                    seed_size = get_size(seed_num)
-                    record_completed_result_locked(
-                        fake_curr, short_curr, sig["trend"], seed_num, seed_size
-                    )
+                given_predictions[fake] = {
+                    "short": short,
+                    "pred": sig["trend"]
+                }
+                save_data()
 
     if new_entry:
         threading.Thread(target=broadcast_instant_result, args=(new_entry,), daemon=True).start()
@@ -472,7 +486,7 @@ def build_stats_text():
 
 def build_history_text():
     with state_lock:
-        completed = [h for h in history_list if h.get("status") in ("WIN", "LOSS")][:20]
+        completed = [h for h in history_list if h.get("status") in ("WIN", "LOSS")][:25]
         active_period = current_pred.get("period_full") or "SYNCING..."
 
     if not completed:
@@ -481,27 +495,25 @@ def build_history_text():
 ━━━━━━━━━━━━━━━━━━━━━━━━
 🆔 *Active Period:* `{active_period}`
 
-⏳ Result aate hi yahan step-by-step *WIN ✅* / *LOSS ❌* history dikhegi.
+`Period | Prediction | Result`
+━━━━━━━━━━━━━━━━━━━━━━━━
+⏳ Result aate hi yahan step-by-step *WIN ✅* / *LOSS ❌* dikhega.
 """.strip()
 
     lines = [
         "📜 *STEP-BY-STEP HISTORY*",
         f"🆔 *Active Period:* `{active_period}`",
+        "━━━━━━━━━━━━━━━━━━━━━━━━",
+        "`Period | Prediction | Result`",
         "━━━━━━━━━━━━━━━━━━━━━━━━"
     ]
 
-    for i, h in enumerate(completed, 1):
+    for h in completed:
         p_short = h.get("period", "----")
         pred_val = h.get("prediction", "-")
         res_val = h.get("result", "-")
         status_label = "WIN ✅" if h.get("status") == "WIN" else "LOSS ❌"
-
-        lines.append(
-            f"`{i:02d}.` *Period Short:* `{p_short}`\n"
-            f"    *Prediction:* *{pred_val}*\n"
-            f"    *Result:* *{res_val}*\n"
-            f"    *Status:* *{status_label}*\n"
-        )
+        lines.append(f"`{p_short}` | *{pred_val}* | *{res_val}* | *{status_label}*")
 
     return "\n".join(lines)
 
@@ -616,13 +628,14 @@ def router(msg):
         bot.send_message(cid, build_history_text(), reply_markup=main_menu())
 
     elif text == "🗑 Clear History":
-        global history_list, total_wins, total_losses, loss_streak, last_trend
+        global history_list, total_wins, total_losses, loss_streak, last_trend, given_predictions
         with state_lock:
             history_list = []
             total_wins = 0
             total_losses = 0
             loss_streak = 0
             last_trend = None
+            given_predictions = {}
             save_data()
         bot.send_message(cid, "🗑 *History + Stats cleared!*", reply_markup=main_menu())
 
