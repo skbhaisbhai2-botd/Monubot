@@ -40,7 +40,7 @@ def health():
         "period": current_pred.get("period_full", ""),
         "wins": total_wins,
         "losses": total_losses,
-        "jackpots": total_jackpots
+        "history_count": len(history_list)
     }, 200
 
 def run_flask():
@@ -58,12 +58,12 @@ def run_flask():
 active_dict = {}
 user_channels = {}
 last_sent_period = {}
+last_announced_result_period = ""
 
 current_pred = {
     "period_full": "",
     "period_short": "----",
     "trend": "BIG",
-    "color": "GREEN",
     "main": 5,
     "opp": 4,
     "confidence": 97,
@@ -77,7 +77,6 @@ next_issue = ""
 history_list = []
 total_wins = 0
 total_losses = 0
-total_jackpots = 0
 
 state_lock = threading.Lock()
 
@@ -85,7 +84,7 @@ state_lock = threading.Lock()
 # 📊 DATA LOAD / SAVE
 # ===============================
 def load_data():
-    global history_list, total_wins, total_losses, total_jackpots, loss_streak, last_trend
+    global history_list, total_wins, total_losses, loss_streak, last_trend
     if not os.path.exists(DATA_FILE):
         return
     try:
@@ -94,7 +93,6 @@ def load_data():
             history_list = data.get("history", [])[:50]
             total_wins = int(data.get("total_wins", 0))
             total_losses = int(data.get("total_losses", 0))
-            total_jackpots = int(data.get("total_jackpots", 0))
             loss_streak = int(data.get("loss_streak", 0))
             last_trend = data.get("last_trend")
     except Exception as e:
@@ -107,7 +105,6 @@ def save_data():
                 "history": history_list[:50],
                 "total_wins": total_wins,
                 "total_losses": total_losses,
-                "total_jackpots": total_jackpots,
                 "loss_streak": loss_streak,
                 "last_trend": last_trend
             }, f, indent=2, ensure_ascii=False)
@@ -121,17 +118,6 @@ load_data()
 # ===============================
 def get_size(n):
     return "BIG" if int(n) >= 5 else "SMALL"
-
-def get_color(n):
-    num = int(n)
-    if num == 0:
-        return "RED-VIOLET"
-    if num == 5:
-        return "GREEN-VIOLET"
-    return "RED" if num % 2 == 0 else "GREEN"
-
-def get_base_color(n):
-    return "RED" if int(n) % 2 == 0 else "GREEN"
 
 def get_remaining_seconds():
     rem = 60 - datetime.now(timezone.utc).second
@@ -196,7 +182,6 @@ def deterministic_fallback(period_str):
     conf = 96 + (val % 4)
     return {
         "trend": trend,
-        "color": get_base_color(main),
         "main": main,
         "opp": opp,
         "confidence": conf
@@ -249,20 +234,43 @@ def compute_signal(list_data, period_for_fallback=""):
     main_pool.sort(key=lambda x: freq[x])
     opp_pool.sort(key=lambda x: freq[x])
 
-    main_num = main_pool[0]
     return {
         "trend": trend,
-        "color": get_base_color(main_num),
-        "main": main_num,
+        "main": main_pool[0],
         "opp": opp_pool[0],
         "confidence": confidence
     }
 
+def broadcast_instant_result(entry):
+    badge = "✅ WIN" if entry["status"] == "WIN" else "❌ LOSS"
+    alert_text = (
+        f"⚡ *ROUND RESULT UPDATE*\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 *Period:* `{entry.get('full_period', entry['period'])}` (`{entry['period']}`)\n"
+        f"🎯 *Predicted:* *{entry['pred']}* (`{entry['main']}` / `{entry['opp']}`)\n"
+        f"🎲 *Opened:* *{entry['actual']}* (`{entry['actual_num']}`)\n"
+        f"📌 *Status:* *{badge}*"
+    )
+    recipients = set()
+    for cid, is_active in list(active_dict.items()):
+        if is_active:
+            recipients.add(cid)
+            ch = user_channels.get(cid)
+            if ch and ch != "waiting_channel":
+                recipients.add(ch)
+
+    for target in recipients:
+        try:
+            bot.send_message(target, alert_text, disable_web_page_preview=True)
+        except Exception as e:
+            print(f"[Result Broadcast Error -> {target}] {e}")
+
 def update_global_prediction():
     global current_pred, last_issue, next_issue, loss_streak, last_trend
-    global total_wins, total_losses, total_jackpots, history_list
+    global total_wins, total_losses, history_list, last_announced_result_period
 
     list_data = fetch_wingo_list()
+    new_entry_to_announce = None
 
     if list_data:
         latest = list_data[0]
@@ -276,23 +284,16 @@ def update_global_prediction():
             return
 
         actual_size = get_size(actual_num)
-        actual_color = get_color(actual_num)
 
         with state_lock:
-            # Result check against the period that just completed
+            # Check result for active predicted period when API returns that exact issue_number
             if current_pred.get("period_full") and current_pred["period_full"] == issue_number:
-                trend_hit = (current_pred["trend"] == actual_size)
-                num_hit = (actual_num == current_pred["main"] or actual_num == current_pred["opp"])
-
                 already_logged = any(str(item.get("full_period")) == issue_number for item in history_list)
                 if not already_logged:
-                    if num_hit:
-                        status_type = "JACKPOT"
-                        total_jackpots += 1
-                        loss_streak = 0
-                        last_trend = None
-                        current_pred["level"] = 1
-                    elif trend_hit:
+                    trend_hit = (current_pred["trend"] == actual_size)
+                    num_hit = (actual_num == current_pred["main"] or actual_num == current_pred["opp"])
+
+                    if trend_hit or num_hit:
                         status_type = "WIN"
                         total_wins += 1
                         loss_streak = 0
@@ -311,12 +312,16 @@ def update_global_prediction():
                         "pred": current_pred["trend"],
                         "main": current_pred["main"],
                         "opp": current_pred["opp"],
-                        "actual": f"{actual_size}/{actual_color}",
+                        "actual": actual_size,
                         "actual_num": actual_num,
                         "status": status_type
                     }
                     history_list = ([entry] + history_list)[:50]
                     save_data()
+
+                    if last_announced_result_period != issue_number:
+                        last_announced_result_period = issue_number
+                        new_entry_to_announce = entry
 
             last_issue = issue_number
             next_full = build_next_period_like_html(issue_number)
@@ -329,7 +334,6 @@ def update_global_prediction():
                     "period_full": next_full,
                     "period_short": next_short,
                     "trend": sig["trend"],
-                    "color": sig["color"],
                     "main": sig["main"],
                     "opp": sig["opp"],
                     "confidence": sig["confidence"],
@@ -347,15 +351,17 @@ def update_global_prediction():
                     "period_full": fake_period,
                     "period_short": short,
                     "trend": sig["trend"],
-                    "color": sig["color"],
                     "main": sig["main"],
                     "opp": sig["opp"],
                     "confidence": sig["confidence"],
                     "level": current_pred.get("level", 1)
                 }
 
+    if new_entry_to_announce:
+        threading.Thread(target=broadcast_instant_result, args=(new_entry_to_announce,), daemon=True).start()
+
 # ===============================
-# 🎯 MESSAGES (NO VIP HACK / NO GAME LINK)
+# 🎯 MESSAGES (NO COLOR IN SIGNAL)
 # ===============================
 def build_premium_signal():
     with state_lock:
@@ -378,7 +384,7 @@ def build_premium_signal():
 📍 *Period Short:* `{short_period}`
 ⏱ *Countdown:* `{timer_str}`
 
-🎯 *SIGNAL:*  *{p['trend']}*  |  🎨 *{p['color']}*
+🎯 *SIGNAL:*  *{p['trend']}*
 🎲 *MAIN NUM:*  `{p['main']}`
 🔄 *BACKUP NUM:* `{p['opp']}`
 
@@ -386,27 +392,35 @@ def build_premium_signal():
 🔥 *Accuracy:* {p['confidence']}%
 
 ━━━━━━━━━━━━━━━━━━━━━━━━
-📢 *Telegram:* @ADITYAHACKER13
+📢 *Telegram:* ADITYA RAJPUT ✅
 🔗 {CHANNEL_LINK}
 ━━━━━━━━━━━━━━━━━━━━━━━━
 """.strip()
 
 def build_stats_text():
-    total = total_wins + total_losses + total_jackpots
-    rate = round(((total_wins + total_jackpots) / total) * 100) if total > 0 else 97
+    with state_lock:
+        wins_val = total_wins
+        losses_val = total_losses
+        streak_val = loss_streak
+        hist_len = len(history_list)
+        lvl_val = current_pred.get("level", 1)
+        period_val = current_pred.get("period_full") or "SYNCING..."
+
+    total = wins_val + losses_val
+    rate = round((wins_val / total) * 100) if total > 0 else 100
+
     return f"""
 📊 *ADITYA HACKER 1.3 • LIVE STATS*
 ━━━━━━━━━━━━━━━━━━━━━━━━
 
-🆔 *Current Period:* `{current_pred.get('period_full') or 'SYNCING...'}`
-🏆 *Total Wins:* `{total_wins}`
-👑 *Jackpots:* `{total_jackpots}`
-❌ *Losses:* `{total_losses}`
+🆔 *Current Period:* `{period_val}`
+🏆 *Total Win:* `{wins_val}`
+❌ *Total Loss:* `{losses_val}`
 📈 *Win Rate:* `{rate}%`
 
-🛡️ *Current Level:* `{current_pred.get('level', 1)}`
-🔥 *Loss Streak:* `{loss_streak}`
-📜 *History Records:* `{len(history_list)}`
+🛡️ *Current Level:* `{lvl_val}`
+🔥 *Loss Streak:* `{streak_val}`
+📜 *History Records:* `{hist_len}`
 """.strip()
 
 def build_history_text():
@@ -431,17 +445,11 @@ Prediction start karo, result aane ke baad yahan turant dikhega.
         "━━━━━━━━━━━━━━━━━━━━━━━━\n"
     ]
     for i, h in enumerate(hist_snapshot, 1):
-        if h["status"] == "JACKPOT":
-            badge = "👑 JACKPOT"
-        elif h["status"] == "WIN":
-            badge = "✅ WIN"
-        else:
-            badge = "❌ LOSS"
-
+        badge = "✅ WIN" if h.get("status") == "WIN" else "❌ LOSS"
         lines.append(
             f"`{i:02d}.` *Period `{h.get('full_period', h['period'])}`* (`{h['period']}`)\n"
-            f"   🎯 {h['pred']}  [{h['main']}/{h['opp']}]\n"
-            f"   🎲 {h['actual']} [{h['actual_num']}]  →  *{badge}*\n"
+            f"   🎯 Pred: *{h['pred']}*  [`{h['main']}` / `{h['opp']}`]\n"
+            f"   🎲 Result: *{h['actual']}* [`{h['actual_num']}`]  →  *{badge}*\n"
         )
     return "\n".join(lines)
 
@@ -467,7 +475,7 @@ def prediction_worker(chat_id, channel_id=None):
 
                 msg_text = build_premium_signal()
                 bot.send_message(chat_id, msg_text, reply_markup=markup, disable_web_page_preview=True)
-                if channel_id:
+                if channel_id and channel_id != "waiting_channel":
                     bot.send_message(channel_id, msg_text, reply_markup=markup, disable_web_page_preview=True)
 
                 last_sent_period[chat_id] = period
@@ -494,20 +502,23 @@ def main_menu():
 @bot.message_handler(commands=["start", "help", "period"])
 def start_cmd(msg):
     update_global_prediction()
+    user_name = msg.from_user.first_name if msg.from_user and msg.from_user.first_name else "VIP Member"
     text = f"""
 ╔════════════════════════════════╗
 ║     👑 *ADITYA HACKER 1.3* 👑   ║
 ╠════════════════════════════════╣
-║  💎 HIGH ACCURACY WINGO 1M     ║
-║  🆔 Period: `{current_pred.get('period_full') or 'SYNCING...'}`
-║  ⚡ Same Period Engine as HTML  ║
-║  🛡️ Smart Level System         ║
-║  📊 Live Stats + Clean History ║
+║  ✨ *Welcome, {user_name}!*
+║  💎 *VIP WINGO 1M SIGNAL ENGINE*
 ╠════════════════════════════════╣
-║  🔗 [Join VIP Channel]({CHANNEL_LINK}) ║
+║  🆔 *Period:* `{current_pred.get('period_full') or 'SYNCING...'}`
+║  ⚡ *Real-Time Period Sync*
+║  🛡️ *Smart Level Recovery*
+║  📊 *Instant Win/Loss History*
+╠════════════════════════════════╣
+║  🔗 [Join Official Channel]({CHANNEL_LINK}) ║
 ╚════════════════════════════════╝
 
-👇 *Choose option below:*
+👇 *Start prediction or check live stats below:*
 """
     bot.send_message(msg.chat.id, text, reply_markup=main_menu(), disable_web_page_preview=True)
 
@@ -523,6 +534,8 @@ def router(msg):
         update_global_prediction()
         active_dict[cid] = True
         ch = user_channels.get(cid)
+        if ch == "waiting_channel":
+            ch = None
         bot.send_message(
             cid,
             f"🚀 *Engine Activated!*\n\n"
@@ -548,10 +561,11 @@ def router(msg):
         bot.send_message(cid, build_history_text(), reply_markup=main_menu())
 
     elif text == "🗑 Clear History":
-        global history_list, total_wins, total_losses, total_jackpots, loss_streak, last_trend
+        global history_list, total_wins, total_losses, loss_streak, last_trend
         with state_lock:
             history_list = []
-            total_wins = total_losses = total_jackpots = 0
+            total_wins = 0
+            total_losses = 0
             loss_streak = 0
             last_trend = None
             save_data()
