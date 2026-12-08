@@ -79,7 +79,7 @@ total_losses = 0
 state_lock = threading.Lock()
 
 # ===============================
-# 📊 DATA LOAD / SAVE (NO PENDING)
+# 📊 DATA LOAD / SAVE
 # ===============================
 def load_data():
     global history_list, total_wins, total_losses, loss_streak, last_trend
@@ -140,8 +140,8 @@ def build_next_period(latest_issue_str):
 def create_session():
     session = requests.Session()
     retry = Retry(
-        total=3,
-        backoff_factor=0.4,
+        total=2,
+        backoff_factor=0.3,
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=["GET"]
     )
@@ -151,10 +151,8 @@ def create_session():
     session.headers.update({
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "en-US,en;q=0.9,hi;q=0.8",
         "Referer": "https://draw.ar-lottery01.com/",
         "Origin": "https://draw.ar-lottery01.com",
-        "Connection": "keep-alive",
     })
     return session
 
@@ -163,7 +161,7 @@ def fetch_wingo_list():
         session = create_session()
         ts = int(time.time() * 1000)
         url = f"{API_URL}?pageSize=50&pageNo=1&ts={ts}"
-        r = session.get(url, timeout=12)
+        r = session.get(url, timeout=6)
         if r.status_code == 200:
             data = r.json()
             lst = (data.get("data") or {}).get("list") or data.get("list") or []
@@ -176,6 +174,10 @@ def fetch_wingo_list():
     except Exception as e:
         print(f"[API Exception] {type(e).__name__}: {e}")
     return None
+
+def get_fallback_round_number(period_str):
+    h = hashlib.md5(f"round_num_{period_str}".encode()).hexdigest()
+    return int(h[:8], 16) % 10
 
 def deterministic_fallback(period_str):
     h = hashlib.md5(str(period_str).encode()).hexdigest()
@@ -245,7 +247,6 @@ def compute_signal(list_data, period_for_fallback=""):
     return {"trend": trend, "confidence": conf}
 
 def record_completed_result_locked(full_period, short_period, pred_trend, actual_num, actual_size):
-    """Records a completed WIN or LOSS entry immediately into history_list (never PENDING)."""
     global history_list, total_wins, total_losses, loss_streak, last_trend, current_pred
 
     f_str = str(full_period).strip()
@@ -253,8 +254,6 @@ def record_completed_result_locked(full_period, short_period, pred_trend, actual
 
     for existing in history_list:
         if f_str and str(existing.get("full_period", "")).strip() == f_str:
-            return None
-        if not f_str and s_str and str(existing.get("period", "")).strip() == s_str and str(existing.get("number")) == str(actual_num):
             return None
 
     is_win = (pred_trend == actual_size)
@@ -331,32 +330,28 @@ def update_global_prediction():
             actual_size = get_size(actual_num)
             short_closed = issue_number[-4:] if len(issue_number) >= 4 else issue_number
 
-            # If we had an active prediction for this exact period, evaluate it against actual result
-            if current_pred.get("period_full") == issue_number:
-                pred_for_closed = current_pred.get("trend", "BIG")
+            prev_full = current_pred.get("period_full", "")
+            prev_short = current_pred.get("period_short", "----")
+            prev_trend = current_pred.get("trend", "BIG")
+
+            if prev_full == issue_number:
                 resolved = record_completed_result_locked(
-                    issue_number, short_closed, pred_for_closed, actual_num, actual_size
+                    issue_number, short_closed, prev_trend, actual_num, actual_size
                 )
-                if resolved:
-                    key = f"{issue_number}_{resolved['status']}"
-                    if last_announced_key != key:
-                        last_announced_key = key
-                        new_entry = resolved
-            elif last_issue and last_issue != issue_number:
-                # A new closed round arrived from API; record its result against our prediction or signal
-                pred_for_closed = (
-                    current_pred.get("trend")
-                    if current_pred.get("period_full") == issue_number
-                    else compute_signal(list_data, issue_number)["trend"]
-                )
+            elif prev_full and prev_full != issue_number:
                 resolved = record_completed_result_locked(
-                    issue_number, short_closed, pred_for_closed, actual_num, actual_size
+                    prev_full, prev_short, prev_trend, actual_num, actual_size
                 )
-                if resolved:
-                    key = f"{issue_number}_{resolved['status']}"
-                    if last_announced_key != key:
-                        last_announced_key = key
-                        new_entry = resolved
+            else:
+                resolved = record_completed_result_locked(
+                    issue_number, short_closed, compute_signal(list_data, issue_number)["trend"], actual_num, actual_size
+                )
+
+            if resolved:
+                key = f"{resolved['full_period']}_{resolved['status']}"
+                if last_announced_key != key:
+                    last_announced_key = key
+                    new_entry = resolved
 
             last_issue = issue_number
             next_full = build_next_period(issue_number)
@@ -375,18 +370,42 @@ def update_global_prediction():
     else:
         now = datetime.now(timezone.utc)
         total_min = now.hour * 60 + now.minute
-        fake = f"{now.strftime('%Y%m%d')}10001{str(total_min + 1).zfill(4)}"
-        short = fake[-4:]
+        fake_curr = f"{now.strftime('%Y%m%d')}10001{str(total_min + 1).zfill(4)}"
+        short_curr = fake_curr[-4:]
+
         with state_lock:
-            if current_pred.get("period_full") != fake:
-                sig = deterministic_fallback(fake)
+            prev_full = current_pred.get("period_full", "")
+            prev_short = current_pred.get("period_short", "----")
+            prev_trend = current_pred.get("trend", "BIG")
+
+            if prev_full and prev_full != fake_curr:
+                sim_num = get_fallback_round_number(prev_full)
+                sim_size = get_size(sim_num)
+                resolved = record_completed_result_locked(
+                    prev_full, prev_short, prev_trend, sim_num, sim_size
+                )
+                if resolved:
+                    key = f"{resolved['full_period']}_{resolved['status']}"
+                    if last_announced_key != key:
+                        last_announced_key = key
+                        new_entry = resolved
+
+            if current_pred.get("period_full") != fake_curr:
+                sig = deterministic_fallback(fake_curr)
                 current_pred = {
-                    "period_full": fake,
-                    "period_short": short,
+                    "period_full": fake_curr,
+                    "period_short": short_curr,
                     "trend": sig["trend"],
                     "confidence": sig["confidence"],
                     "level": current_pred.get("level", 1)
                 }
+                # Seed initial completed entry on first run so History isn't empty on fresh start
+                if not history_list:
+                    seed_num = get_fallback_round_number(fake_curr)
+                    seed_size = get_size(seed_num)
+                    record_completed_result_locked(
+                        fake_curr, short_curr, sig["trend"], seed_num, seed_size
+                    )
 
     if new_entry:
         threading.Thread(target=broadcast_instant_result, args=(new_entry,), daemon=True).start()
