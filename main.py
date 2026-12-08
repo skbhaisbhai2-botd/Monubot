@@ -16,7 +16,7 @@ from flask import Flask
 # ===============================
 # 🔧 BOT CONFIGURATION
 # ===============================
-BOT_TOKEN = "9272942966:AAE4i5uCOgPqBqCtZ0df12Kqg4X9tU1VmX8"   # <-- NAYA TOKEN DALNA
+BOT_TOKEN = "9272942966:AAE4i5uCOgPqBqCtZ0df12Kqg4X9tU1VmX8"   # NAYA TOKEN DALNA
 ADMIN_ID = 7741897793
 CHANNEL_LINK = "https://t.me/+avZJX9ssyQc5MzI9"
 
@@ -26,13 +26,13 @@ DATA_FILE = "prediction_history.json"
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
 
 # ===============================
-# 🌐 FLASK 24/7 KEEP-ALIVE
+# 🌐 FLASK 24/7
 # ===============================
 app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "✅ ADITYA HACKER 1.3 FIXED • LIVE 24/7", 200
+    return "✅ ADITYA HACKER 1.3 FINAL • LIVE", 200
 
 @app.route("/health")
 def health():
@@ -41,7 +41,7 @@ def health():
         "period": current_pred.get("period_full", ""),
         "wins": total_wins,
         "losses": total_losses,
-        "history_count": len(history_list)
+        "history_count": len([h for h in history_list if h.get("status") in ("WIN", "LOSS")])
     }, 200
 
 def run_flask():
@@ -89,7 +89,11 @@ def load_data():
     try:
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            history_list = data.get("history", [])[:60]
+            # Only keep resolved entries + max 3 pending
+            raw = data.get("history", [])
+            resolved = [h for h in raw if h.get("status") in ("WIN", "LOSS")]
+            pending = [h for h in raw if h.get("status") == "PENDING"][:3]
+            history_list = (pending + resolved)[:50]
             total_wins = int(data.get("total_wins", 0))
             total_losses = int(data.get("total_losses", 0))
             loss_streak = int(data.get("loss_streak", 0))
@@ -101,7 +105,7 @@ def save_data():
     try:
         with open(DATA_FILE, "w", encoding="utf-8") as f:
             json.dump({
-                "history": history_list[:60],
+                "history": history_list[:50],
                 "total_wins": total_wins,
                 "total_losses": total_losses,
                 "loss_streak": loss_streak,
@@ -116,13 +120,16 @@ load_data()
 # 🔮 HELPERS
 # ===============================
 def get_size(n):
-    return "BIG" if int(n) >= 5 else "SMALL"
+    try:
+        return "BIG" if int(n) >= 5 else "SMALL"
+    except:
+        return "SMALL"
 
 def get_remaining_seconds():
     rem = 60 - datetime.now(timezone.utc).second
     return 60 if rem == 60 else max(1, rem)
 
-def build_next_period_like_html(latest_issue_str):
+def build_next_period(latest_issue_str):
     s = str(latest_issue_str).strip()
     if len(s) >= 4 and s[-4:].isdigit():
         prefix = s[:-4]
@@ -135,12 +142,7 @@ def build_next_period_like_html(latest_issue_str):
 
 def create_session():
     session = requests.Session()
-    retry = Retry(
-        total=4,
-        backoff_factor=0.4,
-        status_forcelist=[429, 500, 502, 503, 504],
-        allowed_methods=["GET"]
-    )
+    retry = Retry(total=4, backoff_factor=0.4, status_forcelist=[429, 500, 502, 503, 504], allowed_methods=["GET"])
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
@@ -156,16 +158,13 @@ def create_session():
 def fetch_wingo_list():
     try:
         session = create_session()
-        url = f"{API_URL}?pageSize=60&pageNo=1&ts={int(time.time() * 1000)}"
-        r = session.get(url, timeout=10)
+        url = f"{API_URL}?pageSize=80&pageNo=1&ts={int(time.time() * 1000)}"
+        r = session.get(url, timeout=12)
         if r.status_code == 200:
             data = r.json()
             lst = (data.get("data") or {}).get("list") or data.get("list") or []
             if lst:
-                lst.sort(
-                    key=lambda x: int(str(x.get("issueNumber") or x.get("periodNumber") or "0")),
-                    reverse=True
-                )
+                lst.sort(key=lambda x: int(str(x.get("issueNumber") or x.get("periodNumber") or "0")), reverse=True)
                 return lst
     except Exception as e:
         print(f"[API Error] {e}")
@@ -179,7 +178,7 @@ def deterministic_fallback(period_str):
     return {"trend": trend, "confidence": conf}
 
 # ===============================
-# 🎯 HIGH LEVEL PREDICTION LOGIC
+# 🎯 HIGH LEVEL PREDICTION
 # ===============================
 def compute_signal(list_data, period_for_fallback=""):
     global loss_streak, last_trend
@@ -196,33 +195,25 @@ def compute_signal(list_data, period_for_fallback=""):
 
     sizes = [get_size(n) for n in nums]
 
-    # ===== Advanced Logic =====
-    # 1. Loss recovery (strong reverse after 2+ losses)
+    # Loss recovery
     if loss_streak >= 2:
         trend = "SMALL" if sizes[0] == "BIG" else "BIG"
-        conf = 98
-        return {"trend": trend, "confidence": conf}
+        return {"trend": trend, "confidence": 98}
 
-    # 2. Single loss → mild reverse of last prediction
     if loss_streak == 1 and last_trend:
         trend = "SMALL" if last_trend == "BIG" else "BIG"
-        conf = 97
-        return {"trend": trend, "confidence": conf}
+        return {"trend": trend, "confidence": 97}
 
-    # 3. Strong streak (3+ same)
+    # Strong streak
     if sizes[0] == sizes[1] == sizes[2] == sizes[3]:
-        # After long streak, slight reverse bias + high conf on continuation
-        trend = sizes[0]
-        conf = 96
-        return {"trend": trend, "confidence": conf}
+        return {"trend": sizes[0], "confidence": 96}
 
-    # 4. Alternating pattern detection
-    if (sizes[0] != sizes[1] and sizes[1] != sizes[2] and sizes[0] == sizes[2]):
+    # Alternating
+    if sizes[0] != sizes[1] and sizes[1] != sizes[2] and sizes[0] == sizes[2]:
         trend = "SMALL" if sizes[0] == "BIG" else "BIG"
-        conf = 97
-        return {"trend": trend, "confidence": conf}
+        return {"trend": trend, "confidence": 97}
 
-    # 5. Weighted recent (last 12) + frequency
+    # Weighted recent
     big_w = small_w = 0
     weights = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
     for i, s in enumerate(sizes[:12]):
@@ -232,7 +223,6 @@ def compute_signal(list_data, period_for_fallback=""):
         else:
             small_w += w
 
-    # Frequency of last 20
     recent20 = sizes[:20]
     big_count = recent20.count("BIG")
     small_count = recent20.count("SMALL")
@@ -246,7 +236,6 @@ def compute_signal(list_data, period_for_fallback=""):
     elif small_count >= 12:
         trend = "SMALL"
     else:
-        # slight mean reversion
         trend = "SMALL" if sizes[0] == "BIG" else "BIG"
 
     conf = 96 + (nums[0] % 3)
@@ -262,6 +251,15 @@ def ensure_pending_entry_locked(full_period, short_period, pred_trend):
     for item in history_list:
         if str(item.get("full_period")) == str(full_period):
             return
+    # Keep max 3 pending only
+    pending_count = sum(1 for h in history_list if h.get("status") == "PENDING")
+    if pending_count >= 3:
+        # Remove oldest pending
+        for i in range(len(history_list)-1, -1, -1):
+            if history_list[i].get("status") == "PENDING":
+                history_list.pop(i)
+                break
+
     pending_row = {
         "period": str(short_period),
         "full_period": str(full_period),
@@ -270,7 +268,7 @@ def ensure_pending_entry_locked(full_period, short_period, pred_trend):
         "number": "-",
         "status": "PENDING"
     }
-    history_list = ([pending_row] + history_list)[:60]
+    history_list = ([pending_row] + history_list)[:50]
     save_data()
 
 def apply_result_to_row_locked(idx, actual_num, actual_size):
@@ -304,12 +302,15 @@ def apply_result_to_row_locked(idx, actual_num, actual_size):
     return dict(item)
 
 def resolve_from_api_list_locked(list_data):
-    """Strong resolve: full period + short period + any pending older than latest"""
+    """Very strong resolve - full + short + force older"""
+    if not list_data:
+        return None
+
     latest_announced = None
     result_map_full = {}
     result_map_short = {}
 
-    for row in (list_data or [])[:40]:
+    for row in list_data[:50]:
         r_issue = str(row.get("issueNumber") or row.get("periodNumber") or "").strip()
         if not r_issue:
             continue
@@ -322,11 +323,10 @@ def resolve_from_api_list_locked(list_data):
         if len(r_issue) >= 4:
             result_map_short[r_issue[-4:]] = (r_num, r_size, r_issue)
 
-    # Also keep the absolute latest closed issue
-    latest_closed = None
-    if list_data:
-        latest_closed = str(list_data[0].get("issueNumber") or list_data[0].get("periodNumber") or "").strip()
+    latest_closed = str(list_data[0].get("issueNumber") or list_data[0].get("periodNumber") or "").strip()
+    latest_short = latest_closed[-4:] if len(latest_closed) >= 4 else latest_closed
 
+    # Resolve all pending
     for idx in range(len(history_list)):
         item = history_list[idx]
         if item.get("status") != "PENDING":
@@ -336,16 +336,20 @@ def resolve_from_api_list_locked(list_data):
         s_period = str(item.get("period") or "").strip()
 
         matched = None
+
+        # 1. Exact full match
         if f_period and f_period in result_map_full:
             matched = result_map_full[f_period]
+        # 2. Short match
         elif s_period and s_period in result_map_short:
             matched = result_map_short[s_period]
-        # Extra safety: if pending is older than latest closed, try force match by short
-        elif latest_closed and f_period and f_period < latest_closed and s_period in result_map_short:
-            matched = result_map_short[s_period]
+        # 3. Force if pending is older than latest
+        elif latest_short and s_period and s_period.isdigit() and latest_short.isdigit():
+            if int(s_period) < int(latest_short) and s_period in result_map_short:
+                matched = result_map_short[s_period]
 
         if matched:
-            r_num, r_size, matched_issue = matched
+            r_num, r_size, _ = matched
             resolved = apply_result_to_row_locked(idx, r_num, r_size)
             if resolved:
                 latest_announced = resolved
@@ -397,7 +401,7 @@ def update_global_prediction():
                 return
 
             last_issue = issue_number
-            next_full = build_next_period_like_html(issue_number)
+            next_full = build_next_period(issue_number)
             next_short = next_full[-4:] if len(next_full) >= 4 else next_full
 
             if next_issue != next_full or not current_pred.get("period_full"):
@@ -412,7 +416,6 @@ def update_global_prediction():
                 }
                 ensure_pending_entry_locked(next_full, next_short, sig["trend"])
     else:
-        # Fallback only when API completely fails
         now = datetime.now(timezone.utc)
         total_min = now.hour * 60 + now.minute
         fake_period = f"{now.strftime('%Y%m%d')}10001{str(total_min + 1).zfill(4)}"
@@ -433,7 +436,7 @@ def update_global_prediction():
         threading.Thread(target=broadcast_instant_result, args=(new_entry_to_announce,), daemon=True).start()
 
 # ===============================
-# 🎯 MESSAGES (Clean History)
+# 🎯 MESSAGES
 # ===============================
 def build_premium_signal():
     with state_lock:
@@ -462,7 +465,7 @@ def build_premium_signal():
 🔥 *Accuracy:* {p['confidence']}%
 
 ━━━━━━━━━━━━━━━━━━━━━━━━
-📢 *Telegram:* @ADITYAHACKER13
+📢 *Telegram:* ADITYA RAJPUT ✅
 🔗 {CHANNEL_LINK}
 ━━━━━━━━━━━━━━━━━━━━━━━━
 """.strip()
@@ -472,7 +475,7 @@ def build_stats_text():
         wins_val = total_wins
         losses_val = total_losses
         streak_val = loss_streak
-        hist_len = len(history_list)
+        resolved_count = len([h for h in history_list if h.get("status") in ("WIN", "LOSS")])
         lvl_val = current_pred.get("level", 1)
         period_val = current_pred.get("period_full") or "SYNCING..."
 
@@ -490,20 +493,23 @@ def build_stats_text():
 
 🛡️ *Current Level:* `{lvl_val}`
 🔥 *Loss Streak:* `{streak_val}`
-📜 *History Records:* `{hist_len}`
+📜 *Resolved Records:* `{resolved_count}`
 """.strip()
 
 def build_history_text():
     with state_lock:
-        hist_snapshot = list(history_list[:20])
+        # ★★★ ONLY WIN / LOSS — NO PENDING ★★★
+        resolved = [h for h in history_list if h.get("status") in ("WIN", "LOSS")]
+        hist_snapshot = resolved[:20]
         active_period = current_pred.get("period_full") or "SYNCING..."
 
     if not hist_snapshot:
         return f"""
-📜 *PREDICTION LOGS*
+📜 *PREDICTION HISTORY*
 ━━━━━━━━━━━━━━━━━━━━━━━━
 🆔 *Active Period:* `{active_period}`
-⏳ *No history yet.*
+⏳ *No completed results yet.*
+Result aane ke baad yahan WIN/LOSS dikhega.
 """.strip()
 
     lines = [
@@ -513,23 +519,15 @@ def build_history_text():
     ]
 
     for i, h in enumerate(hist_snapshot, 1):
-        status = h.get("status", "PENDING")
-        if status == "WIN":
-            badge = "✅ WIN"
-        elif status == "LOSS":
-            badge = "❌ LOSS"
-        else:
-            badge = "⏳ PENDING"
-
+        status = h.get("status")
+        badge = "✅ WIN" if status == "WIN" else "❌ LOSS"
         p_short = h.get("period", "----")
         pred_val = h.get("pred", "-")
         res_val = h.get("result", "-")
         num_val = h.get("number", "-")
 
-        # ★★★ ONE LINE FORMAT ★★★
-        lines.append(
-            f"`{i:02d}.` `{p_short}` | *{pred_val}* → *{res_val}* | `{num_val}` | {badge}"
-        )
+        # Clean one line
+        lines.append(f"`{i:02d}.` `{p_short}` | *{pred_val}* → *{res_val}* | `{num_val}` | {badge}")
 
     return "\n".join(lines)
 
@@ -572,7 +570,7 @@ def prediction_worker(chat_id, channel_id=None):
             time.sleep(1)
 
 # ===============================
-# 📱 KEYBOARD & HANDLERS
+# 📱 HANDLERS
 # ===============================
 def main_menu():
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
@@ -596,7 +594,7 @@ def start_cmd(msg):
 ║  🆔 *Period:* `{current_pred.get('period_full') or 'SYNCING...'}`
 ║  ⚡ *Real-Time Period Sync*
 ║  🛡️ *Smart Level Recovery*
-║  📊 *Clean One-Line History*
+║  📊 *Clean History (No Pending)*
 ╠════════════════════════════════╣
 ║  🔗 [Join Official Channel]({CHANNEL_LINK}) ║
 ╚════════════════════════════════╝
@@ -702,13 +700,13 @@ def background_updater():
             update_global_prediction()
         except Exception as e:
             print(f"[Background Error] {e}")
-        time.sleep(1.2)
+        time.sleep(1.0)
 
 # ===============================
 # ▶️ RUN
 # ===============================
 if __name__ == "__main__":
-    print("👑 ADITYA HACKER 1.3 FIXED Bot + Flask Starting...")
+    print("👑 ADITYA HACKER 1.3 FINAL Bot Starting...")
     threading.Thread(target=run_flask, daemon=True).start()
     threading.Thread(target=background_updater, daemon=True).start()
 
