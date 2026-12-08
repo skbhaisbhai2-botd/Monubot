@@ -15,7 +15,7 @@ from flask import Flask
 # ===============================
 # 🔧 CONFIG
 # ===============================
-BOT_TOKEN = "9272942966:AAE4i5uCOgPqBqCtZ0df12Kqg4X9tU1VmX8"   # NAYA TOKEN DALO
+BOT_TOKEN = "9272942966:AAE4i5uCOgPqBqCtZ0df12Kqg4X9tU1VmX8"
 ADMIN_ID = 7741897793
 CHANNEL_LINK = "https://t.me/+avZJX9ssyQc5MzI9"
 
@@ -25,7 +25,7 @@ DATA_FILE = "prediction_history.json"
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
 
 # ===============================
-# 🌐 FLASK
+# 🌐 FLASK 24/7 KEEP-ALIVE
 # ===============================
 app = Flask(__name__)
 
@@ -36,7 +36,13 @@ def home():
 @app.route("/health")
 def health():
     resolved = len([h for h in history_list if h.get("status") in ("WIN", "LOSS")])
-    return {"status": "ok", "period": current_pred.get("period_full", ""), "wins": total_wins, "losses": total_losses, "resolved": resolved}, 200
+    return {
+        "status": "ok",
+        "period": current_pred.get("period_full", ""),
+        "wins": total_wins,
+        "losses": total_losses,
+        "resolved": resolved
+    }, 200
 
 def run_flask():
     port = int(os.environ.get("PORT", 8080))
@@ -84,9 +90,7 @@ def load_data():
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
             raw = data.get("history", [])
-            resolved = [h for h in raw if h.get("status") in ("WIN", "LOSS")]
-            pending = [h for h in raw if h.get("status") == "PENDING"][:2]
-            history_list = (pending + resolved)[:40]
+            history_list = raw[:40] if isinstance(raw, list) else []
             total_wins = int(data.get("total_wins", 0))
             total_losses = int(data.get("total_losses", 0))
             loss_streak = int(data.get("loss_streak", 0))
@@ -115,7 +119,7 @@ load_data()
 def get_size(n):
     try:
         return "BIG" if int(n) >= 5 else "SMALL"
-    except:
+    except Exception:
         return "SMALL"
 
 def get_remaining_seconds():
@@ -130,12 +134,17 @@ def build_next_period(latest_issue_str):
         return f"{prefix}{str(next_num).zfill(4)}"
     try:
         return str(int(s) + 1)
-    except:
+    except Exception:
         return s + "1"
 
 def create_session():
     session = requests.Session()
-    retry = Retry(total=3, backoff_factor=0.4, status_forcelist=[429, 500, 502, 503, 504], allowed_methods=["GET"])
+    retry = Retry(
+        total=3,
+        backoff_factor=0.4,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"]
+    )
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
@@ -146,9 +155,6 @@ def create_session():
         "Referer": "https://draw.ar-lottery01.com/",
         "Origin": "https://draw.ar-lottery01.com",
         "Connection": "keep-alive",
-        "Sec-Fetch-Dest": "empty",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Site": "same-origin",
     })
     return session
 
@@ -157,22 +163,16 @@ def fetch_wingo_list():
         session = create_session()
         ts = int(time.time() * 1000)
         url = f"{API_URL}?pageSize=50&pageNo=1&ts={ts}"
-        print(f"[API] Requesting... {url[-40:]}")
         r = session.get(url, timeout=12)
-        print(f"[API] Status Code: {r.status_code}")
-
         if r.status_code == 200:
             data = r.json()
             lst = (data.get("data") or {}).get("list") or data.get("list") or []
             if lst:
-                lst.sort(key=lambda x: int(str(x.get("issueNumber") or x.get("periodNumber") or "0")), reverse=True)
-                print(f"[API] Success! Got {len(lst)} records. Latest: {lst[0].get('issueNumber')}")
+                lst.sort(
+                    key=lambda x: int(str(x.get("issueNumber") or x.get("periodNumber") or "0")),
+                    reverse=True
+                )
                 return lst
-            else:
-                print("[API] 200 but empty list")
-        else:
-            print(f"[API] Failed with status {r.status_code}")
-            print(f"[API] Response preview: {r.text[:200]}")
     except Exception as e:
         print(f"[API Exception] {type(e).__name__}: {e}")
     return None
@@ -191,7 +191,7 @@ def compute_signal(list_data, period_for_fallback=""):
     for x in (list_data or [])[:50]:
         try:
             nums.append(int(x["number"]))
-        except:
+        except Exception:
             continue
 
     if len(nums) < 8:
@@ -252,10 +252,6 @@ def ensure_pending_entry_locked(full_period, short_period, pred_trend):
         if str(item.get("full_period")) == str(full_period):
             return
 
-    pending_idxs = [i for i, h in enumerate(history_list) if h.get("status") == "PENDING"]
-    if len(pending_idxs) >= 2:
-        history_list.pop(pending_idxs[-1])
-
     pending_row = {
         "period": str(short_period),
         "full_period": str(full_period),
@@ -266,7 +262,6 @@ def ensure_pending_entry_locked(full_period, short_period, pred_trend):
     }
     history_list = ([pending_row] + history_list)[:40]
     save_data()
-    print(f"[Pending Added] {short_period} → {pred_trend}")
 
 def apply_result_to_row_locked(idx, actual_num, actual_size):
     global history_list, total_wins, total_losses, loss_streak, last_trend, current_pred
@@ -296,7 +291,6 @@ def apply_result_to_row_locked(idx, actual_num, actual_size):
     item["status"] = status_type
     history_list[idx] = item
     save_data()
-    print(f"[RESOLVED] {item['period']} | Pred: {pred_trend} → Result: {actual_size} | {status_type}")
     return dict(item)
 
 def resolve_from_api_list_locked(list_data):
@@ -313,7 +307,7 @@ def resolve_from_api_list_locked(list_data):
             continue
         try:
             r_num = int(row["number"])
-        except:
+        except Exception:
             continue
         r_size = get_size(r_num)
         result_map_full[r_issue] = (r_num, r_size)
@@ -321,7 +315,11 @@ def resolve_from_api_list_locked(list_data):
             result_map_short[r_issue[-4:]] = (r_num, r_size)
 
     latest_closed = str(list_data[0].get("issueNumber") or list_data[0].get("periodNumber") or "").strip()
-    latest_short = latest_closed[-4:] if len(latest_closed) >= 4 else ""
+    try:
+        latest_num_val = int(list_data[0]["number"])
+        latest_size_val = get_size(latest_num_val)
+    except Exception:
+        latest_num_val, latest_size_val = None, None
 
     for idx in range(len(history_list)):
         item = history_list[idx]
@@ -336,9 +334,13 @@ def resolve_from_api_list_locked(list_data):
             matched = result_map_full[f_period]
         elif s_period and s_period in result_map_short:
             matched = result_map_short[s_period]
-        elif latest_short and s_period.isdigit() and latest_short.isdigit():
-            if int(s_period) < int(latest_short) and s_period in result_map_short:
-                matched = result_map_short[s_period]
+        elif (
+            f_period.isdigit()
+            and latest_closed.isdigit()
+            and int(f_period) < int(latest_closed)
+            and latest_num_val is not None
+        ):
+            matched = (latest_num_val, latest_size_val)
 
         if matched:
             r_num, r_size = matched
@@ -408,7 +410,6 @@ def update_global_prediction():
                 }
                 ensure_pending_entry_locked(next_full, next_short, sig["trend"])
     else:
-        print("[WARNING] API failed — using fallback period")
         now = datetime.now(timezone.utc)
         total_min = now.hour * 60 + now.minute
         fake = f"{now.strftime('%Y%m%d')}10001{str(total_min + 1).zfill(4)}"
@@ -490,21 +491,17 @@ def build_stats_text():
 
 def build_history_text():
     with state_lock:
-        resolved = [h for h in history_list if h.get("status") in ("WIN", "LOSS")]
-        hist_snapshot = resolved[:25]
+        hist_snapshot = list(history_list[:20])
         active_period = current_pred.get("period_full") or "SYNCING..."
 
     if not hist_snapshot:
         return f"""
-📜 *PREDICTION HISTORY*
+📜 *STEP-BY-STEP HISTORY*
 ━━━━━━━━━━━━━━━━━━━━━━━━
 🆔 *Active Period:* `{active_period}`
 
-⏳ Abhi koi completed result nahi hai.
-Result aane ke baad yahan **WIN ✅** / **LOSS ❌** dikhega.
-
-⚠️ Agar 5+ period baad bhi nahi aa raha to API block ho sakta hai.
-Console me `[API]` messages check karo.
+⏳ Abhi koi history record nahi hai.
+Prediction start karo, result aate hi yahan **WIN ✅** / **LOSS ❌** dikhega.
 """.strip()
 
     lines = [
@@ -514,13 +511,22 @@ Console me `[API]` messages check karo.
     ]
 
     for i, h in enumerate(hist_snapshot, 1):
-        status = h.get("status")
-        badge = "✅ WIN" if status == "WIN" else "❌ LOSS"
+        status = h.get("status", "PENDING")
+        if status == "WIN":
+            badge = "✅ WIN"
+        elif status == "LOSS":
+            badge = "❌ LOSS"
+        else:
+            badge = "⏳ PENDING"
+
         p_short = h.get("period", "----")
         pred_val = h.get("pred", "-")
         res_val = h.get("result", "-")
         num_val = h.get("number", "-")
-        lines.append(f"`{i:02d}.` `{p_short}` | *{pred_val}* → *{res_val}* | `{num_val}` | {badge}")
+
+        lines.append(
+            f"`{i:02d}.` `{p_short}` | Pred: *{pred_val}* | Result: *{res_val}* | Num: `{num_val}` | *{badge}*"
+        )
 
     return "\n".join(lines)
 
@@ -549,7 +555,7 @@ def prediction_worker(chat_id, channel_id=None):
                 if channel_id and channel_id != "waiting_channel":
                     try:
                         bot.send_message(channel_id, msg_text, reply_markup=markup, disable_web_page_preview=True)
-                    except:
+                    except Exception:
                         pass
 
                 last_sent_period[chat_id] = period
@@ -587,7 +593,7 @@ def start_cmd(msg):
 ║  🆔 *Period:* `{current_pred.get('period_full') or 'SYNCING...'}`
 ║  ⚡ *Real-Time Sync*
 ║  🛡️ *Smart Level Recovery*
-║  📊 *Clean History (Only WIN/LOSS)*
+║  📊 *Step-by-Step Win/Loss Log*
 ╠════════════════════════════════╣
 ║  🔗 [Join Official Channel]({CHANNEL_LINK}) ║
 ╚════════════════════════════════╝
@@ -646,7 +652,12 @@ def router(msg):
         bot.send_message(cid, "🗑 *History + Stats cleared!*", reply_markup=main_menu())
 
     elif text == "📢 Set Channel":
-        bot.send_message(cid, "📢 Send *Channel Username* (`@channel`) ya *Channel ID* (`-100xxxxxxxxxx`)\n\n⚠️ Bot ko channel mein *Admin* banao.", parse_mode="Markdown")
+        bot.send_message(
+            cid,
+            "📢 Send *Channel Username* (`@channel`) ya *Channel ID* (`-100xxxxxxxxxx`)\n\n"
+            "⚠️ Bot ko channel mein *Admin* banao.",
+            parse_mode="Markdown"
+        )
         user_channels[cid] = "waiting_channel"
 
     elif text == "👑 Developer Support":
@@ -688,14 +699,13 @@ def background_updater():
             update_global_prediction()
         except Exception as e:
             print(f"[Background Error] {e}")
-        time.sleep(1.2)
+        time.sleep(1.5)
 
 # ===============================
 # ▶️ RUN
 # ===============================
 if __name__ == "__main__":
     print("👑 ADITYA HACKER 1.3 Bot Starting...")
-    print("→ Console me [API] messages dhyan se dekho")
     threading.Thread(target=run_flask, daemon=True).start()
     threading.Thread(target=background_updater, daemon=True).start()
 
