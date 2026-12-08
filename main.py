@@ -13,7 +13,7 @@ from telebot import types
 from flask import Flask
 
 # ===============================
-# 🔧 CONFIG
+# 🔧 BOT CONFIGURATION
 # ===============================
 BOT_TOKEN = "9272942966:AAE4i5uCOgPqBqCtZ0df12Kqg4X9tU1VmX8"
 ADMIN_ID = 7741897793
@@ -25,13 +25,13 @@ DATA_FILE = "prediction_history.json"
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
 
 # ===============================
-# 🌐 FLASK 24/7 KEEP-ALIVE
+# 🌐 FLASK 24/7 KEEP-ALIVE SERVER
 # ===============================
 app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "✅ ADITYA HACKER 1.3 • LIVE", 200
+    return "✅ ADITYA HACKER 1.3 Bot & Flask Server is LIVE (24/7)", 200
 
 @app.route("/health")
 def health():
@@ -54,7 +54,7 @@ def run_flask():
             time.sleep(3)
 
 # ===============================
-# 📦 STATES
+# 📦 GLOBAL STATES
 # ===============================
 active_dict = {}
 user_channels = {}
@@ -80,7 +80,7 @@ total_losses = 0
 state_lock = threading.Lock()
 
 # ===============================
-# 📊 LOAD / SAVE
+# 📊 DATA LOAD / SAVE
 # ===============================
 def load_data():
     global history_list, total_wins, total_losses, loss_streak, last_trend
@@ -90,7 +90,7 @@ def load_data():
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
             raw = data.get("history", [])
-            history_list = raw[:40] if isinstance(raw, list) else []
+            history_list = raw[:50] if isinstance(raw, list) else []
             total_wins = int(data.get("total_wins", 0))
             total_losses = int(data.get("total_losses", 0))
             loss_streak = int(data.get("loss_streak", 0))
@@ -102,7 +102,7 @@ def save_data():
     try:
         with open(DATA_FILE, "w", encoding="utf-8") as f:
             json.dump({
-                "history": history_list[:40],
+                "history": history_list[:50],
                 "total_wins": total_wins,
                 "total_losses": total_losses,
                 "loss_streak": loss_streak,
@@ -260,7 +260,7 @@ def ensure_pending_entry_locked(full_period, short_period, pred_trend):
         "number": "-",
         "status": "PENDING"
     }
-    history_list = ([pending_row] + history_list)[:40]
+    history_list = ([pending_row] + history_list)[:50]
     save_data()
 
 def apply_result_to_row_locked(idx, actual_num, actual_size):
@@ -291,9 +291,11 @@ def apply_result_to_row_locked(idx, actual_num, actual_size):
     item["status"] = status_type
     history_list[idx] = item
     save_data()
+    print(f"[RESOLVED] Period {item.get('period')} | Pred: {pred_trend} | Result: {actual_size} ({actual_num}) -> {status_type}")
     return dict(item)
 
 def resolve_from_api_list_locked(list_data):
+    """Resolves PENDING items in history_list using API results."""
     if not list_data:
         return None
 
@@ -301,7 +303,7 @@ def resolve_from_api_list_locked(list_data):
     result_map_full = {}
     result_map_short = {}
 
-    for row in list_data[:60]:
+    for row in list_data:
         r_issue = str(row.get("issueNumber") or row.get("periodNumber") or "").strip()
         if not r_issue:
             continue
@@ -314,12 +316,13 @@ def resolve_from_api_list_locked(list_data):
         if len(r_issue) >= 4:
             result_map_short[r_issue[-4:]] = (r_num, r_size)
 
-    latest_closed = str(list_data[0].get("issueNumber") or list_data[0].get("periodNumber") or "").strip()
+    latest_row = list_data[0]
+    latest_issue = str(latest_row.get("issueNumber") or latest_row.get("periodNumber") or "").strip()
     try:
-        latest_num_val = int(list_data[0]["number"])
-        latest_size_val = get_size(latest_num_val)
+        latest_num = int(latest_row["number"])
+        latest_size = get_size(latest_num)
     except Exception:
-        latest_num_val, latest_size_val = None, None
+        latest_num, latest_size = None, None
 
     for idx in range(len(history_list)):
         item = history_list[idx]
@@ -336,11 +339,11 @@ def resolve_from_api_list_locked(list_data):
             matched = result_map_short[s_period]
         elif (
             f_period.isdigit()
-            and latest_closed.isdigit()
-            and int(f_period) < int(latest_closed)
-            and latest_num_val is not None
+            and latest_issue.isdigit()
+            and int(f_period) <= int(latest_issue)
+            and latest_num is not None
         ):
-            matched = (latest_num_val, latest_size_val)
+            matched = (latest_num, latest_size)
 
         if matched:
             r_num, r_size = matched
@@ -353,7 +356,7 @@ def resolve_from_api_list_locked(list_data):
 def broadcast_instant_result(entry):
     badge = "✅ WIN" if entry["status"] == "WIN" else "❌ LOSS"
     alert_text = (
-        f"⚡ *ROUND RESULT*\n"
+        f"⚡ *ROUND RESULT UPDATE*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🆔 *Period:* `{entry.get('full_period', entry['period'])}` (`{entry['period']}`)\n"
         f"🎯 *Prediction:* *{entry['pred']}*\n"
