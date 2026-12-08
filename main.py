@@ -215,7 +215,6 @@ def compute_signal(list_data, period_for_fallback=""):
     }
 
 def ensure_pending_entry_locked(full_period, short_period, pred_trend):
-    """Adds a PENDING row for a new period if not already present."""
     global history_list
     if not full_period:
         return
@@ -223,7 +222,7 @@ def ensure_pending_entry_locked(full_period, short_period, pred_trend):
         if str(item.get("full_period")) == str(full_period):
             return
     pending_row = {
-        "period": short_period,
+        "period": str(short_period),
         "full_period": str(full_period),
         "pred": pred_trend,
         "result": "-",
@@ -233,40 +232,76 @@ def ensure_pending_entry_locked(full_period, short_period, pred_trend):
     history_list = ([pending_row] + history_list)[:50]
     save_data()
 
-def resolve_period_in_history_locked(issue_number, actual_num, actual_size):
-    """Resolves matching PENDING period in history_list with WIN or LOSS."""
+def apply_result_to_row_locked(idx, actual_num, actual_size):
     global history_list, total_wins, total_losses, loss_streak, last_trend, current_pred
 
-    resolved_entry = None
-    for idx, item in enumerate(history_list):
-        if str(item.get("full_period")) == str(issue_number):
-            if item.get("status") in ("WIN", "LOSS"):
-                return item
-            pred_trend = item.get("pred")
-            is_win = (pred_trend == actual_size)
+    item = dict(history_list[idx])
+    if item.get("status") in ("WIN", "LOSS"):
+        return None
 
-            if is_win:
-                status_type = "WIN"
-                total_wins += 1
-                loss_streak = 0
-                last_trend = None
-                current_pred["level"] = 1
-            else:
-                status_type = "LOSS"
-                total_losses += 1
-                loss_streak += 1
-                last_trend = pred_trend
-                current_pred["level"] = min(3, current_pred.get("level", 1) + 1)
+    pred_trend = item.get("pred")
+    is_win = (pred_trend == actual_size)
 
-            item["result"] = actual_size
-            item["number"] = actual_num
-            item["status"] = status_type
-            history_list[idx] = item
-            resolved_entry = dict(item)
-            save_data()
-            break
+    if is_win:
+        status_type = "WIN"
+        total_wins += 1
+        loss_streak = 0
+        last_trend = None
+        current_pred["level"] = 1
+    else:
+        status_type = "LOSS"
+        total_losses += 1
+        loss_streak += 1
+        last_trend = pred_trend
+        current_pred["level"] = min(3, current_pred.get("level", 1) + 1)
 
-    return resolved_entry
+    item["result"] = actual_size
+    item["number"] = int(actual_num)
+    item["status"] = status_type
+    history_list[idx] = item
+    save_data()
+    return dict(item)
+
+def resolve_from_api_list_locked(list_data):
+    """Resolves PENDING rows against API results by full_period or short period."""
+    latest_announced = None
+    result_map_full = {}
+    result_map_short = {}
+
+    for row in (list_data or [])[:30]:
+        r_issue = str(row.get("issueNumber") or row.get("periodNumber") or "").strip()
+        if not r_issue:
+            continue
+        try:
+            r_num = int(row["number"])
+        except Exception:
+            continue
+        r_size = get_size(r_num)
+        result_map_full[r_issue] = (r_num, r_size, r_issue)
+        if len(r_issue) >= 4:
+            result_map_short[r_issue[-4:]] = (r_num, r_size, r_issue)
+
+    for idx in range(len(history_list)):
+        item = history_list[idx]
+        if item.get("status") != "PENDING":
+            continue
+
+        f_period = str(item.get("full_period") or "").strip()
+        s_period = str(item.get("period") or "").strip()
+
+        matched = None
+        if f_period and f_period in result_map_full:
+            matched = result_map_full[f_period]
+        elif s_period and s_period in result_map_short:
+            matched = result_map_short[s_period]
+
+        if matched:
+            r_num, r_size, matched_issue = matched
+            resolved = apply_result_to_row_locked(idx, r_num, r_size)
+            if resolved:
+                latest_announced = resolved
+
+    return latest_announced
 
 def broadcast_instant_result(entry):
     badge = "✅ WIN" if entry["status"] == "WIN" else "❌ LOSS"
@@ -300,25 +335,15 @@ def update_global_prediction():
 
     if list_data:
         with state_lock:
-            # Resolve any completed rounds present in the latest API list
-            for row in list_data[:10]:
-                r_issue = str(row.get("issueNumber") or row.get("periodNumber") or "")
-                if not r_issue:
-                    continue
-                try:
-                    r_num = int(row["number"])
-                except Exception:
-                    continue
-                r_size = get_size(r_num)
-
-                # If we had a prediction for this period, resolve it immediately
-                resolved = resolve_period_in_history_locked(r_issue, r_num, r_size)
-                if resolved and last_announced_result_period != r_issue:
-                    last_announced_result_period = r_issue
+            resolved = resolve_from_api_list_locked(list_data)
+            if resolved:
+                res_key = f"{resolved.get('full_period')}_{resolved.get('status')}"
+                if last_announced_result_period != res_key:
+                    last_announced_result_period = res_key
                     new_entry_to_announce = resolved
 
             latest = list_data[0]
-            issue_number = str(latest.get("issueNumber") or latest.get("periodNumber") or "")
+            issue_number = str(latest.get("issueNumber") or latest.get("periodNumber") or "").strip()
             if not issue_number:
                 return
 
@@ -358,7 +383,7 @@ def update_global_prediction():
         threading.Thread(target=broadcast_instant_result, args=(new_entry_to_announce,), daemon=True).start()
 
 # ===============================
-# 🎯 MESSAGES (NO MAIN/BACKUP NUM)
+# 🎯 MESSAGES
 # ===============================
 def build_premium_signal():
     with state_lock:
@@ -387,7 +412,7 @@ def build_premium_signal():
 🔥 *Accuracy:* {p['confidence']}%
 
 ━━━━━━━━━━━━━━━━━━━━━━━━
-📢 *Telegram:* @ADITYAHACKER13
+📢 *Telegram:* ADITYA RAJPUT ✅
 🔗 {CHANNEL_LINK}
 ━━━━━━━━━━━━━━━━━━━━━━━━
 """.strip()
