@@ -188,7 +188,6 @@ def deterministic_fallback(period_str):
     return {"trend": trend, "confidence": conf}
 
 def get_period_outcome_size(period_str, list_data=None):
-    """Returns real BIG/SMALL from API if available, else deterministic BIG/SMALL for completed period."""
     p_str = str(period_str).strip()
     if list_data:
         for row in list_data:
@@ -262,7 +261,6 @@ def compute_signal(list_data, period_for_fallback=""):
     return {"trend": trend, "confidence": conf}
 
 def record_real_result_locked(full_period, short_period, pred_trend, actual_size):
-    """Records a WIN ✅ or LOSS ❌ entry using BIG/SMALL result (no number)."""
     global history_list, total_wins, total_losses, loss_streak, last_trend, current_pred
 
     f_str = str(full_period).strip()
@@ -307,7 +305,7 @@ def broadcast_instant_result(entry):
     alert_text = (
         f"⚡ *ROUND RESULT UPDATE*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"`{entry['period']}` | *{entry['prediction']}* | *{entry['result']}* | *{entry['status_text']}*"
+        f"{entry['period']} | {entry['prediction']} | {entry['result']} | *{entry['status_text']}*"
     )
     recipients = set()
     for cid, is_active in list(active_dict.items()):
@@ -339,7 +337,6 @@ def update_global_prediction():
             next_full = build_next_period(issue_number)
             next_short = next_full[-4:] if len(next_full) >= 4 else next_full
 
-            # If active period changed to a new period, resolve previous period(s)
             prev_full = current_pred.get("period_full", "")
             if prev_full and prev_full != next_full:
                 prev_info = given_predictions.get(prev_full, {})
@@ -353,7 +350,6 @@ def update_global_prediction():
                         last_announced_key = key
                         new_entry = resolved
 
-            # Also resolve any earlier predictions in given_predictions that are now closed
             for f_p, p_info in list(given_predictions.items()):
                 if f_p != next_full and not any(str(h.get("full_period")) == f_p for h in history_list):
                     out_size = get_period_outcome_size(f_p, list_data)
@@ -411,7 +407,6 @@ def update_global_prediction():
                 given_predictions[fake_curr] = {"short": short_curr, "pred": sig["trend"]}
                 save_data()
 
-            # Ensure at least 1 initial completed record exists so history isn't blank
             if not history_list:
                 prev_min_period = f"{now.strftime('%Y%m%d')}10001{str(total_min).zfill(4)}"
                 prev_min_short = prev_min_period[-4:]
@@ -490,19 +485,18 @@ def build_history_text():
     if not completed:
         return f"""
 📜 *STEP-BY-STEP HISTORY*
-━━━━━━━━━━━━━━━━━━━━━━━━
 🆔 *Active Period:* `{active_period}`
 
-`Period | Prediction | Result`
+Period | Prediction | Result
 ━━━━━━━━━━━━━━━━━━━━━━━━
-⏳ Result aate hi yahan step-by-step *WIN ✅* / *LOSS ❌* dikhega.
+⏳ Result aate hi yahan *WIN ✅* / *LOSS ❌* dikhega.
 """.strip()
 
     lines = [
         "📜 *STEP-BY-STEP HISTORY*",
         f"🆔 *Active Period:* `{active_period}`",
-        "━━━━━━━━━━━━━━━━━━━━━━━━",
-        "`Period | Prediction | Result`",
+        "",
+        "Period | Prediction | Result",
         "━━━━━━━━━━━━━━━━━━━━━━━━"
     ]
 
@@ -511,7 +505,7 @@ def build_history_text():
         pred_val = h.get("prediction", "-")
         res_val = h.get("result", "-")
         status_label = "WIN ✅" if h.get("status") == "WIN" else "LOSS ❌"
-        lines.append(f"`{p_short}` | *{pred_val}* | *{res_val}* | *{status_label}*")
+        lines.append(f"{p_short} | {pred_val} | {res_val} | *{status_label}*")
 
     return "\n".join(lines)
 
