@@ -64,8 +64,6 @@ current_pred = {
     "period_full": "",
     "period_short": "----",
     "trend": "BIG",
-    "main": 5,
-    "opp": 4,
     "confidence": 97,
     "level": 1
 }
@@ -171,21 +169,9 @@ def fetch_wingo_list():
 def deterministic_fallback(period_str):
     h = hashlib.md5(str(period_str).encode()).hexdigest()
     val = int(h[:8], 16)
-    if val % 3 == 0:
-        trend = "SMALL"
-        main = [0, 1, 2, 3, 4][val % 5]
-        opp = [5, 6, 7, 8, 9][val % 5]
-    else:
-        trend = "BIG"
-        main = [5, 6, 7, 8, 9][val % 5]
-        opp = [0, 1, 2, 3, 4][val % 5]
+    trend = "SMALL" if val % 3 == 0 else "BIG"
     conf = 96 + (val % 4)
-    return {
-        "trend": trend,
-        "main": main,
-        "opp": opp,
-        "confidence": conf
-    }
+    return {"trend": trend, "confidence": conf}
 
 def compute_signal(list_data, period_for_fallback=""):
     global loss_streak, last_trend
@@ -223,23 +209,64 @@ def compute_signal(list_data, period_for_fallback=""):
 
     confidence = 99 if loss_streak >= 2 else (98 if loss_streak == 1 else 96 + (nums[0] % 3))
 
-    main_pool = [5, 6, 7, 8, 9] if trend == "BIG" else [0, 1, 2, 3, 4]
-    opp_pool = [0, 1, 2, 3, 4] if trend == "BIG" else [5, 6, 7, 8, 9]
-
-    freq = [0] * 10
-    for n in nums[:20]:
-        if 0 <= n <= 9:
-            freq[n] += 1
-
-    main_pool.sort(key=lambda x: freq[x])
-    opp_pool.sort(key=lambda x: freq[x])
-
     return {
         "trend": trend,
-        "main": main_pool[0],
-        "opp": opp_pool[0],
         "confidence": confidence
     }
+
+def ensure_pending_entry_locked(full_period, short_period, pred_trend):
+    """Adds a PENDING row for a new period if not already present."""
+    global history_list
+    if not full_period:
+        return
+    for item in history_list:
+        if str(item.get("full_period")) == str(full_period):
+            return
+    pending_row = {
+        "period": short_period,
+        "full_period": str(full_period),
+        "pred": pred_trend,
+        "result": "-",
+        "number": "-",
+        "status": "PENDING"
+    }
+    history_list = ([pending_row] + history_list)[:50]
+    save_data()
+
+def resolve_period_in_history_locked(issue_number, actual_num, actual_size):
+    """Resolves matching PENDING period in history_list with WIN or LOSS."""
+    global history_list, total_wins, total_losses, loss_streak, last_trend, current_pred
+
+    resolved_entry = None
+    for idx, item in enumerate(history_list):
+        if str(item.get("full_period")) == str(issue_number):
+            if item.get("status") in ("WIN", "LOSS"):
+                return item
+            pred_trend = item.get("pred")
+            is_win = (pred_trend == actual_size)
+
+            if is_win:
+                status_type = "WIN"
+                total_wins += 1
+                loss_streak = 0
+                last_trend = None
+                current_pred["level"] = 1
+            else:
+                status_type = "LOSS"
+                total_losses += 1
+                loss_streak += 1
+                last_trend = pred_trend
+                current_pred["level"] = min(3, current_pred.get("level", 1) + 1)
+
+            item["result"] = actual_size
+            item["number"] = actual_num
+            item["status"] = status_type
+            history_list[idx] = item
+            resolved_entry = dict(item)
+            save_data()
+            break
+
+    return resolved_entry
 
 def broadcast_instant_result(entry):
     badge = "✅ WIN" if entry["status"] == "WIN" else "❌ LOSS"
@@ -247,8 +274,8 @@ def broadcast_instant_result(entry):
         f"⚡ *ROUND RESULT UPDATE*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🆔 *Period:* `{entry.get('full_period', entry['period'])}` (`{entry['period']}`)\n"
-        f"🎯 *Predicted:* *{entry['pred']}* (`{entry['main']}` / `{entry['opp']}`)\n"
-        f"🎲 *Opened:* *{entry['actual']}* (`{entry['actual_num']}`)\n"
+        f"🎯 *Prediction:* *{entry['pred']}*\n"
+        f"🎲 *Result:* *{entry['result']}* | *Number:* `{entry['number']}`\n"
         f"📌 *Status:* *{badge}*"
     )
     recipients = set()
@@ -266,79 +293,50 @@ def broadcast_instant_result(entry):
             print(f"[Result Broadcast Error -> {target}] {e}")
 
 def update_global_prediction():
-    global current_pred, last_issue, next_issue, loss_streak, last_trend
-    global total_wins, total_losses, history_list, last_announced_result_period
+    global current_pred, last_issue, next_issue, history_list, last_announced_result_period
 
     list_data = fetch_wingo_list()
     new_entry_to_announce = None
 
     if list_data:
-        latest = list_data[0]
-        issue_number = str(latest.get("issueNumber") or latest.get("periodNumber") or "")
-        if not issue_number:
-            return
-        short_issue = issue_number[-4:]
-        try:
-            actual_num = int(latest["number"])
-        except Exception:
-            return
-
-        actual_size = get_size(actual_num)
-
         with state_lock:
-            # Check result for active predicted period when API returns that exact issue_number
-            if current_pred.get("period_full") and current_pred["period_full"] == issue_number:
-                already_logged = any(str(item.get("full_period")) == issue_number for item in history_list)
-                if not already_logged:
-                    trend_hit = (current_pred["trend"] == actual_size)
-                    num_hit = (actual_num == current_pred["main"] or actual_num == current_pred["opp"])
+            # Resolve any completed rounds present in the latest API list
+            for row in list_data[:10]:
+                r_issue = str(row.get("issueNumber") or row.get("periodNumber") or "")
+                if not r_issue:
+                    continue
+                try:
+                    r_num = int(row["number"])
+                except Exception:
+                    continue
+                r_size = get_size(r_num)
 
-                    if trend_hit or num_hit:
-                        status_type = "WIN"
-                        total_wins += 1
-                        loss_streak = 0
-                        last_trend = None
-                        current_pred["level"] = 1
-                    else:
-                        status_type = "LOSS"
-                        total_losses += 1
-                        loss_streak += 1
-                        last_trend = current_pred["trend"]
-                        current_pred["level"] = min(3, current_pred.get("level", 1) + 1)
+                # If we had a prediction for this period, resolve it immediately
+                resolved = resolve_period_in_history_locked(r_issue, r_num, r_size)
+                if resolved and last_announced_result_period != r_issue:
+                    last_announced_result_period = r_issue
+                    new_entry_to_announce = resolved
 
-                    entry = {
-                        "period": short_issue,
-                        "full_period": issue_number,
-                        "pred": current_pred["trend"],
-                        "main": current_pred["main"],
-                        "opp": current_pred["opp"],
-                        "actual": actual_size,
-                        "actual_num": actual_num,
-                        "status": status_type
-                    }
-                    history_list = ([entry] + history_list)[:50]
-                    save_data()
-
-                    if last_announced_result_period != issue_number:
-                        last_announced_result_period = issue_number
-                        new_entry_to_announce = entry
+            latest = list_data[0]
+            issue_number = str(latest.get("issueNumber") or latest.get("periodNumber") or "")
+            if not issue_number:
+                return
 
             last_issue = issue_number
             next_full = build_next_period_like_html(issue_number)
             next_short = next_full[-4:]
 
-            if next_issue != next_full:
+            if next_issue != next_full or not current_pred.get("period_full"):
                 next_issue = next_full
                 sig = compute_signal(list_data, next_full)
                 current_pred = {
                     "period_full": next_full,
                     "period_short": next_short,
                     "trend": sig["trend"],
-                    "main": sig["main"],
-                    "opp": sig["opp"],
                     "confidence": sig["confidence"],
                     "level": current_pred.get("level", 1)
                 }
+                ensure_pending_entry_locked(next_full, next_short, sig["trend"])
     else:
         now = datetime.now(timezone.utc)
         total_min = now.hour * 60 + now.minute
@@ -351,17 +349,16 @@ def update_global_prediction():
                     "period_full": fake_period,
                     "period_short": short,
                     "trend": sig["trend"],
-                    "main": sig["main"],
-                    "opp": sig["opp"],
                     "confidence": sig["confidence"],
                     "level": current_pred.get("level", 1)
                 }
+                ensure_pending_entry_locked(fake_period, short, sig["trend"])
 
     if new_entry_to_announce:
         threading.Thread(target=broadcast_instant_result, args=(new_entry_to_announce,), daemon=True).start()
 
 # ===============================
-# 🎯 MESSAGES (NO COLOR IN SIGNAL)
+# 🎯 MESSAGES (NO MAIN/BACKUP NUM)
 # ===============================
 def build_premium_signal():
     with state_lock:
@@ -385,14 +382,12 @@ def build_premium_signal():
 ⏱ *Countdown:* `{timer_str}`
 
 🎯 *SIGNAL:*  *{p['trend']}*
-🎲 *MAIN NUM:*  `{p['main']}`
-🔄 *BACKUP NUM:* `{p['opp']}`
 
 🛡️ *Level:* {level_text}
 🔥 *Accuracy:* {p['confidence']}%
 
 ━━━━━━━━━━━━━━━━━━━━━━━━
-📢 *Telegram:* ADITYA RAJPUT ✅
+📢 *Telegram:* @ADITYAHACKER13
 🔗 {CHANNEL_LINK}
 ━━━━━━━━━━━━━━━━━━━━━━━━
 """.strip()
@@ -436,20 +431,32 @@ def build_history_text():
 🆔 *Active Period:* `{active_period}`
 ⏳ *No history yet.*
 
-Prediction start karo, result aane ke baad yahan turant dikhega.
+Prediction start karo, step-by-step history yahan dikhegi.
 """.strip()
 
     lines = [
-        "📜 *PREDICTION LOGS (Last 15)*",
-        f"🆔 *Next Period:* `{active_period}`",
-        "━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "📜 *STEP-BY-STEP HISTORY (Last 15)*",
+        f"🆔 *Active Period:* `{active_period}`",
+        "━━━━━━━━━━━━━━━━━━━━━━━━"
     ]
     for i, h in enumerate(hist_snapshot, 1):
-        badge = "✅ WIN" if h.get("status") == "WIN" else "❌ LOSS"
+        status = h.get("status", "PENDING")
+        if status == "WIN":
+            badge = "✅ WIN"
+        elif status == "LOSS":
+            badge = "❌ LOSS"
+        else:
+            badge = "⏳ PENDING"
+
+        p_short = h.get("period", "----")
+        pred_val = h.get("pred", "-")
+        res_val = h.get("result", "-")
+        num_val = h.get("number", "-")
+
         lines.append(
-            f"`{i:02d}.` *Period `{h.get('full_period', h['period'])}`* (`{h['period']}`)\n"
-            f"   🎯 Pred: *{h['pred']}*  [`{h['main']}` / `{h['opp']}`]\n"
-            f"   🎲 Result: *{h['actual']}* [`{h['actual_num']}`]  →  *{badge}*\n"
+            f"`{i:02d}.` *Period Short:* `{p_short}`\n"
+            f"    🎯 *Pred:* *{pred_val}*  |  🎲 *Result:* *{res_val}*  |  🔢 *Num:* `{num_val}`\n"
+            f"    📌 *Status:* *{badge}*\n"
         )
     return "\n".join(lines)
 
