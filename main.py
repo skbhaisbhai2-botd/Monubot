@@ -70,7 +70,7 @@ current_pred = {
     "trend": "SKIP",
     "confidence": 0,
     "level": 1,
-    "reason": "Waiting for trend"
+    "reason": "Syncing trend"
 }
 
 given_predictions = {}
@@ -168,7 +168,7 @@ def get_size(n):
 def format_size_aligned(val):
     s = str(val or "-").upper().strip()
     if s == "BIG":
-        return "BIG  "   # 5 chars aligned with SMALL
+        return "BIG  "
     if s == "SMALL":
         return "SMALL"
     return s.ljust(5)
@@ -188,13 +188,20 @@ def build_next_period(latest_issue_str):
     except Exception:
         return s + "1"
 
+def get_live_clock_period():
+    now = datetime.now(timezone.utc)
+    total_min = now.hour * 60 + now.minute
+    curr_full = f"{now.strftime('%Y%m%d')}10001{str(total_min + 1).zfill(4)}"
+    prev_issue = f"{now.strftime('%Y%m%d')}10001{str(total_min).zfill(4)}"
+    return prev_issue, curr_full
+
 def get_session():
     global api_session
     if api_session is None:
         session = requests.Session()
         retry = Retry(
             total=2,
-            backoff_factor=0.3,
+            backoff_factor=0.2,
             status_forcelist=[429, 500, 502, 503, 504],
             allowed_methods=["GET"]
         )
@@ -202,53 +209,84 @@ def get_session():
         session.mount("https://", adapter)
         session.mount("http://", adapter)
         session.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
             "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
             "Referer": "https://draw.ar-lottery01.com/",
             "Origin": "https://draw.ar-lottery01.com",
+            "Connection": "keep-alive"
         })
         api_session = session
     return api_session
 
+def extract_rows_from_payload(payload):
+    if not isinstance(payload, dict):
+        return []
+    candidates = []
+    data_obj = payload.get("data")
+    if isinstance(data_obj, dict):
+        for key in ("list", "rows", "records", "issueList", "data"):
+            if isinstance(data_obj.get(key), list):
+                candidates = data_obj.get(key)
+                break
+    elif isinstance(data_obj, list):
+        candidates = data_obj
+
+    if not candidates:
+        for key in ("list", "rows", "records"):
+            if isinstance(payload.get(key), list):
+                candidates = payload.get(key)
+                break
+
+    valid_rows = []
+    for row in candidates:
+        if not isinstance(row, dict):
+            continue
+        issue = str(row.get("issueNumber") or row.get("periodNumber") or row.get("issue") or "").strip()
+        num_val = row.get("number")
+        if num_val is None:
+            num_val = row.get("result")
+        sz = get_size(num_val)
+        if issue and sz in ("BIG", "SMALL"):
+            normalized = dict(row)
+            normalized["issueNumber"] = issue
+            normalized["number"] = int(num_val)
+            valid_rows.append(normalized)
+
+    valid_rows.sort(
+        key=lambda x: int(x["issueNumber"]) if str(x["issueNumber"]).isdigit() else 0,
+        reverse=True
+    )
+    return valid_rows
+
 def fetch_wingo_list():
     global last_api_ok
-    try:
-        session = get_session()
-        ts = int(time.time() * 1000)
-        url = f"{API_URL}?pageSize=50&pageNo=1&ts={ts}"
-        r = session.get(url, timeout=6)
-        if r.status_code == 200:
-            data = r.json()
-            lst = (data.get("data") or {}).get("list") or data.get("list") or []
-            if lst:
-                valid_rows = []
-                for row in lst:
-                    issue = str(row.get("issueNumber") or row.get("periodNumber") or "").strip()
-                    sz = get_size(row.get("number"))
-                    if issue and sz in ("BIG", "SMALL"):
-                        valid_rows.append(row)
-                if valid_rows:
-                    valid_rows.sort(
-                        key=lambda x: int(str(x.get("issueNumber") or x.get("periodNumber") or "0"))
-                        if str(x.get("issueNumber") or x.get("periodNumber") or "0").isdigit() else 0,
-                        reverse=True
-                    )
+    urls = [
+        f"{API_URL}?pageSize=50&pageNo=1&ts={int(time.time() * 1000)}",
+        f"{API_URL}?pageSize=20&pageNo=1",
+    ]
+    for u in urls:
+        try:
+            session = get_session()
+            r = session.get(u, timeout=4)
+            if r.status_code == 200:
+                rows = extract_rows_from_payload(r.json())
+                if rows:
                     last_api_ok = True
-                    return valid_rows
-    except Exception as e:
-        print(f"[API Exception] {type(e).__name__}: {e}")
+                    return rows
+        except Exception as e:
+            print(f"[API Exception] {type(e).__name__}: {e}")
     last_api_ok = False
     return None
 
 def get_real_period_outcome(period_str, list_data):
-    """Sirf real API data se exact period ka BIG/SMALL outcome nikalta hai. Fake outcome nahi banata."""
     if not list_data:
         return None
     p_str = str(period_str).strip()
     if not p_str:
         return None
     for row in list_data:
-        r_issue = str(row.get("issueNumber") or row.get("periodNumber") or "").strip()
+        r_issue = str(row.get("issueNumber") or "").strip()
         if r_issue == p_str:
             return get_size(row.get("number"))
     return None
@@ -256,17 +294,16 @@ def get_real_period_outcome(period_str, list_data):
 def compute_high_level_signal(list_data):
     """
     High-level pattern + trend engine with strict skip filter:
-    - Requires real API history list
-    - Scores streaks, ping-pong/alternating patterns, weighted recent trend, and momentum
-    - Skips signal ('SKIP') when trend is choppy, conflicting, or below confidence threshold
+    - Follow strong streaks & clean alternating patterns
+    - Reject choppy/unclear rounds with SKIP so avoidable losses don't happen
     """
     global loss_streak, last_trend
 
-    if not list_data or len(list_data) < 10:
+    if not list_data or len(list_data) < 8:
         return {
             "trend": "SKIP",
             "confidence": 0,
-            "reason": "Insufficient real history data"
+            "reason": "Waiting for trend samples"
         }
 
     sizes = []
@@ -275,23 +312,20 @@ def compute_high_level_signal(list_data):
         if sz in ("BIG", "SMALL"):
             sizes.append(sz)
 
-    if len(sizes) < 10:
+    if len(sizes) < 8:
         return {
             "trend": "SKIP",
             "confidence": 0,
-            "reason": "Waiting for valid trend samples"
+            "reason": "Waiting for valid trend"
         }
 
-    # Agar pichle round mein loss aaya tha, toh force recovery ke bajay trend confirmation dekhein
-    # Agar continuous 2+ loss ho chuka hai, safety ke liye SKIP karein jab tak strong trend na mile
     if loss_streak >= 2:
         return {
             "trend": "SKIP",
             "confidence": 0,
-            "reason": "Safety skip after consecutive losses"
+            "reason": "Skip after 2 losses"
         }
 
-    # 1. Streak detection (3 ya 4 same trend -> follow trend)
     streak_len = 1
     for i in range(1, len(sizes)):
         if sizes[i] == sizes[0]:
@@ -299,14 +333,13 @@ def compute_high_level_signal(list_data):
         else:
             break
 
-    if streak_len >= 4:
+    if streak_len >= 3:
         return {
             "trend": sizes[0],
-            "confidence": 97,
-            "reason": f"Strong {streak_len}-step {sizes[0]} streak"
+            "confidence": 97 if streak_len >= 4 else 95,
+            "reason": f"{streak_len}-step {sizes[0]} streak"
         }
 
-    # 2. Alternating / Ping-Pong pattern (e.g. BIG-SMALL-BIG-SMALL at least 4 steps)
     alt_len = 1
     for i in range(1, min(8, len(sizes))):
         if sizes[i] != sizes[i - 1]:
@@ -319,74 +352,65 @@ def compute_high_level_signal(list_data):
         return {
             "trend": alt_next,
             "confidence": 96,
-            "reason": f"Clean {alt_len}-step alternating pattern"
+            "reason": f"{alt_len}-step alternating trend"
         }
 
-    # 3. Weighted recent trend (last 12 rounds)
     weights = [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3]
     big_score = 0.0
     small_score = 0.0
-    for i, s in enumerate(sizes[:12]):
+    for i, s in enumerate(sizes[:min(12, len(sizes))]):
         w = weights[i]
         if s == "BIG":
             big_score += w
         else:
             small_score += w
 
-    last6 = sizes[:6]
+    last6 = sizes[:min(6, len(sizes))]
     b6 = last6.count("BIG")
     s6 = last6.count("SMALL")
 
-    last15 = sizes[:15]
-    b15 = last15.count("BIG")
-    s15 = last15.count("SMALL")
+    last12 = sizes[:min(12, len(sizes))]
+    b12 = last12.count("BIG")
+    s12 = last12.count("SMALL")
 
-    # Strong directional dominance check
-    score_diff = abs(big_score - small_score)
-    dominant_trend = "BIG" if big_score > small_score else "SMALL"
-
-    # Reject choppy / mixed zones (e.g. 3 BIG, 3 SMALL in last 6, or tiny weight difference)
     if min(b6, s6) >= 3 and streak_len < 3:
         return {
             "trend": "SKIP",
             "confidence": 0,
-            "reason": "Choppy/mixed recent rounds — skipping to avoid loss"
+            "reason": "Choppy rounds — skipping"
         }
 
-    if score_diff < 16:
+    score_diff = abs(big_score - small_score)
+    if score_diff < 12:
         return {
             "trend": "SKIP",
             "confidence": 0,
-            "reason": "Weak trend momentum — skipping safe"
+            "reason": "Weak trend — skipping"
         }
 
-    # Confirm short-term and medium-term alignment
-    if dominant_trend == "BIG" and b6 >= 4 and b15 >= 8:
-        conf = min(99, 94 + int((big_score - small_score) // 6))
+    if big_score > small_score and b6 >= 4 and b12 >= 7:
+        conf = min(99, 94 + int(score_diff // 8))
         return {
             "trend": "BIG",
             "confidence": conf,
-            "reason": f"Confirmed BIG trend ({b6}/6 recent, {b15}/15 window)"
+            "reason": f"BIG trend ({b6}/6 recent, {b12}/12)"
         }
 
-    if dominant_trend == "SMALL" and s6 >= 4 and s15 >= 8:
-        conf = min(99, 94 + int((small_score - big_score) // 6))
+    if small_score > big_score and s6 >= 4 and s12 >= 7:
+        conf = min(99, 94 + int(score_diff // 8))
         return {
             "trend": "SMALL",
             "confidence": conf,
-            "reason": f"Confirmed SMALL trend ({s6}/6 recent, {s15}/15 window)"
+            "reason": f"SMALL trend ({s6}/6 recent, {s12}/12)"
         }
 
     return {
         "trend": "SKIP",
         "confidence": 0,
-        "reason": "Trend criteria not aligned — skipping"
+        "reason": "Unclear trend — skipping"
     }
 
 def record_real_result_locked(full_period, short_period, pred_trend, actual_size):
-    """
-    Sirf tab call hota hai jab actual_size real API se confirm ho aur pred_trend 'BIG' ya 'SMALL' ho.
-    """
     global history_list, total_wins, total_losses, loss_streak, last_trend, current_pred
 
     f_str = str(full_period).strip()
@@ -400,7 +424,6 @@ def record_real_result_locked(full_period, short_period, pred_trend, actual_size
     if len(s_str) > 4 and s_str.isdigit():
         s_str = s_str[-4:]
 
-    # Duplicate check by exact full_period
     for existing in history_list:
         if str(existing.get("full_period", "")).strip() == f_str:
             return None
@@ -462,71 +485,80 @@ def update_global_prediction():
     global current_pred, last_issue, next_issue, last_announced_key, given_predictions
 
     list_data = fetch_wingo_list()
-    if not list_data:
-        # Real API data na mile toh koi fake history ya fake prediction nahi banayenge
-        return
-
     new_entry = None
 
     with state_lock:
-        latest = list_data[0]
-        issue_number = str(latest.get("issueNumber") or latest.get("periodNumber") or "").strip()
-        if not issue_number:
-            return
+        if list_data:
+            latest = list_data[0]
+            issue_number = str(latest.get("issueNumber") or "").strip()
+            if not issue_number:
+                return
 
-        next_full = build_next_period(issue_number)
-        next_short = next_full[-4:] if len(next_full) >= 4 else next_full
+            next_full = build_next_period(issue_number)
+            next_short = next_full[-4:] if len(next_full) >= 4 else next_full
 
-        # 1. Pehle un sab periods ko check karo jinke liye prediction diya gaya tha aur jinka real result API mein aa chuka hai
-        for f_p, p_info in list(given_predictions.items()):
-            if not isinstance(p_info, dict):
-                continue
-            pred_val = str(p_info.get("pred", "")).upper().strip()
-            if pred_val not in ("BIG", "SMALL"):
-                continue
-            if any(str(h.get("full_period", "")).strip() == f_p for h in history_list):
-                continue
+            for f_p, p_info in list(given_predictions.items()):
+                if not isinstance(p_info, dict):
+                    continue
+                pred_val = str(p_info.get("pred", "")).upper().strip()
+                if pred_val not in ("BIG", "SMALL"):
+                    continue
+                if any(str(h.get("full_period", "")).strip() == f_p for h in history_list):
+                    continue
 
-            real_out = get_real_period_outcome(f_p, list_data)
-            if real_out in ("BIG", "SMALL"):
-                p_short = p_info.get("short") or (f_p[-4:] if len(f_p) >= 4 else f_p)
-                resolved = record_real_result_locked(f_p, p_short, pred_val, real_out)
-                if resolved:
-                    key = f"{resolved['full_period']}_{resolved['status']}"
-                    if last_announced_key != key:
-                        last_announced_key = key
-                        new_entry = resolved
+                real_out = get_real_period_outcome(f_p, list_data)
+                if real_out in ("BIG", "SMALL"):
+                    p_short = p_info.get("short") or (f_p[-4:] if len(f_p) >= 4 else f_p)
+                    resolved = record_real_result_locked(f_p, p_short, pred_val, real_out)
+                    if resolved:
+                        key = f"{resolved['full_period']}_{resolved['status']}"
+                        if last_announced_key != key:
+                            last_announced_key = key
+                            new_entry = resolved
 
-        # Purane settled/resolved entries ko given_predictions se clean rakhein (last 100 rakhein)
-        settled_periods = {str(h.get("full_period", "")).strip() for h in history_list}
-        for k in list(given_predictions.keys()):
-            if k in settled_periods and k != next_full:
-                given_predictions.pop(k, None)
+            settled_periods = {str(h.get("full_period", "")).strip() for h in history_list}
+            for k in list(given_predictions.keys()):
+                if k in settled_periods and k != next_full:
+                    given_predictions.pop(k, None)
 
-        last_issue = issue_number
+            last_issue = issue_number
 
-        # 2. Agar period badla hai ya abhi tak current_pred set nahi hua, toh naya signal compute karo
-        if next_issue != next_full or current_pred.get("period_full") != next_full:
-            next_issue = next_full
-            sig = compute_high_level_signal(list_data)
-            trend_val = sig["trend"]
+            if next_issue != next_full or current_pred.get("period_full") != next_full:
+                next_issue = next_full
+                sig = compute_high_level_signal(list_data)
+                trend_val = sig["trend"]
 
-            current_pred = {
-                "period_full": next_full,
-                "period_short": next_short,
-                "trend": trend_val,
-                "confidence": sig["confidence"],
-                "level": current_pred.get("level", 1),
-                "reason": sig["reason"]
-            }
-
-            # Sirf real BIG/SMALL signal ko result tracking mein daalein; SKIP ko track na karein
-            if trend_val in ("BIG", "SMALL"):
-                given_predictions[next_full] = {
-                    "short": next_short,
-                    "pred": trend_val
+                current_pred = {
+                    "period_full": next_full,
+                    "period_short": next_short,
+                    "trend": trend_val,
+                    "confidence": sig["confidence"],
+                    "level": current_pred.get("level", 1),
+                    "reason": sig["reason"]
                 }
-            save_data()
+
+                if trend_val in ("BIG", "SMALL"):
+                    given_predictions[next_full] = {
+                        "short": next_short,
+                        "pred": trend_val
+                    }
+                save_data()
+        else:
+            # Agar API block/slow hai toh bhi Game Period SYNCING mein na atke
+            prev_issue, curr_full = get_live_clock_period()
+            short_curr = curr_full[-4:]
+            last_issue = prev_issue
+
+            if current_pred.get("period_full") != curr_full or next_issue != curr_full:
+                next_issue = curr_full
+                current_pred = {
+                    "period_full": curr_full,
+                    "period_short": short_curr,
+                    "trend": "SKIP",
+                    "confidence": 0,
+                    "level": current_pred.get("level", 1),
+                    "reason": "API unreachable — safe SKIP"
+                }
 
     if new_entry:
         threading.Thread(target=broadcast_instant_result, args=(new_entry,), daemon=True).start()
@@ -539,20 +571,16 @@ def build_premium_signal():
         p = dict(current_pred)
         api_status = last_api_ok
 
-    full_period = p.get("period_full") or "SYNCING..."
-    short_period = p.get("period_short") or "----"
+    full_period = p.get("period_full") or get_live_clock_period()[1]
+    short_period = p.get("period_short") or full_period[-4:]
     timer = get_remaining_seconds()
     trend_val = p.get("trend", "SKIP")
     reason_val = p.get("reason", "Trend check")
 
-    if not api_status or full_period == "SYNCING...":
-        signal_display = "⏳ *SYNCING REAL DATA...*"
-        acc_display = "N/A"
-        lvl_display = "WAITING"
-    elif trend_val == "SKIP":
+    if trend_val == "SKIP":
         signal_display = "⏭️ *SKIP (NO SAFE TREND)*"
         acc_display = "SAFE SKIP"
-        lvl_display = "PROTECTED"
+        lvl_display = "PROTECTED" if api_status else "API RETRY"
     else:
         aligned_trend = format_size_aligned(trend_val)
         signal_display = f"*{aligned_trend}*"
@@ -590,7 +618,7 @@ def build_stats_text():
         streak_val = loss_streak
         hist_len = len(history_list)
         lvl_val = current_pred.get("level", 1)
-        period_val = current_pred.get("period_full") or "SYNCING..."
+        period_val = current_pred.get("period_full") or get_live_clock_period()[1]
         users_count = len(known_users)
 
     total = wins_val + losses_val
@@ -614,7 +642,7 @@ def build_stats_text():
 def build_history_text():
     with state_lock:
         completed = [h for h in history_list if h.get("status") in ("WIN", "LOSS")][:25]
-        active_period = current_pred.get("period_full") or "SYNCING..."
+        active_period = current_pred.get("period_full") or get_live_clock_period()[1]
 
     if not completed:
         return f"""
@@ -710,7 +738,7 @@ def start_cmd(msg):
     update_global_prediction()
     user_name = msg.from_user.first_name if msg.from_user and msg.from_user.first_name else "VIP Member"
     with state_lock:
-        curr_p = current_pred.get("period_full") or "SYNCING..."
+        curr_p = current_pred.get("period_full") or get_live_clock_period()[1]
     text = f"""
 ╔════════════════════════════════╗
 ║     👑 *ADITYA HACKER 1.3* 👑   ║
@@ -746,7 +774,7 @@ def router(msg):
         if ch == "waiting_channel":
             ch = None
         with state_lock:
-            curr_p = current_pred.get("period_full") or "SYNCING..."
+            curr_p = current_pred.get("period_full") or get_live_clock_period()[1]
         bot.send_message(
             cid,
             f"🚀 *Engine Activated!*\n\n"
