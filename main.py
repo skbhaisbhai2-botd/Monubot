@@ -78,14 +78,14 @@ def build_payment_price_message():
 ╠══════════════════════════════╣
 ║  🔥 *𝟳 𝗗𝗔𝗬 𝗣𝗥𝗜𝗖𝗘 𝗥𝗦 𝟴𝟬𝟬*
 ║  🔥 *𝟭𝟱 𝗗𝗔𝗬 𝗣𝗥𝗜𝗖𝗘 𝗥𝗦 𝟭𝟭𝟬𝟬*
-║  🔥 *𝟯𝟬 𝗗𝗔𝗬 𝗣𝗥𝗜𝗖𝗘 𝗥𝗦 𝟰𝟬𝟬*
+║  🔥 *𝟯𝟬 𝗗𝗔𝗬 𝗣𝗥𝗜𝗖𝗘 𝗥𝗦 𝟭𝟰𝟬𝟬*
 ║  👑 *𝗣𝗘𝗥𝗠𝗔𝗡𝗘𝗧 𝗣𝗥𝗜𝗖𝗘 𝗥𝗦 𝟭𝟱𝟬𝟬*
 ╠══════════════════════════════╣
 ║ 💳 *UPI ID:* `{UPI_ID}`
 ╠══════════════════════════════╣
 ║ 📸 *Payment karke screenshot bhejo.*
 ║ ⚠️ *Screenshot bhejne par bhi bot*
-║    *automatic start nahi hoga.*
+║    *automatic start hoga jayega.*
 ║ 🎧 *Activation ke liye neeche*
 ║    *Customer Service* *par sampark karein.*
 ╚══════════════════════════════╝
