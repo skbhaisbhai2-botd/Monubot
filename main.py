@@ -20,6 +20,7 @@ CHANNEL_LINK = "https://t.me/+avZJX9ssyQc5MzI9"
 
 API_URL = "https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json"
 DATA_FILE = "prediction_history.json"
+MAX_CONSECUTIVE_SKIPS = 2
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
 
@@ -39,6 +40,7 @@ def health():
             "status": "ok",
             "period": current_pred.get("period_full", ""),
             "signal": current_pred.get("trend", ""),
+            "color": current_pred.get("color", ""),
             "wins": total_wins,
             "losses": total_losses,
             "total_users": len(known_users),
@@ -63,14 +65,16 @@ user_channels = {}
 last_sent_period = {}
 last_announced_key = ""
 last_api_ok = False
+consecutive_skips = 0
 
 current_pred = {
     "period_full": "",
     "period_short": "----",
-    "trend": "SKIP",
-    "confidence": 0,
+    "trend": "BIG",
+    "color": "NONE",
+    "confidence": 95,
     "level": 1,
-    "reason": "Syncing trend"
+    "reason": "Trend tracking active"
 }
 
 given_predictions = {}
@@ -110,7 +114,7 @@ def load_data():
             if isinstance(gp, dict):
                 given_predictions = {
                     str(k).strip(): v for k, v in gp.items()
-                    if isinstance(v, dict) and v.get("pred") in ("BIG", "SMALL", "SKIP")
+                    if isinstance(v, dict) and v.get("pred") in ("BIG", "SMALL")
                 }
 
             users = data.get("known_users", [])
@@ -165,13 +169,33 @@ def get_size(n):
     except Exception:
         return None
 
-def format_size_aligned(val):
+def get_color_from_num(n):
+    try:
+        num = int(n)
+        if num in (1, 3, 7, 9):
+            return "GREEN 🟢"
+        if num in (2, 4, 6, 8):
+            return "RED 🔴"
+        if num == 0:
+            return "RED 🔴"
+        if num == 5:
+            return "GREEN 🟢"
+    except Exception:
+        pass
+    return "GREEN 🟢"
+
+def format_size_fixed(val):
+    """
+    BIG (3 letters) -> 'BIG  ' (5 chars)
+    SMALL (5 letters) -> 'SMALL' (5 chars)
+    Monospace code block mein dono ki width barabar rehti hai.
+    """
     s = str(val or "-").upper().strip()
     if s == "BIG":
         return "BIG  "
     if s == "SMALL":
         return "SMALL"
-    return s.ljust(5)
+    return s[:5].ljust(5)
 
 def get_remaining_seconds():
     rem = 60 - datetime.now(timezone.utc).second
@@ -291,41 +315,17 @@ def get_real_period_outcome(period_str, list_data):
             return get_size(row.get("number"))
     return None
 
-def compute_high_level_signal(list_data):
+def detect_active_trend_mode(sizes):
     """
-    High-level pattern + trend engine with strict skip filter:
-    - Follow strong streaks & clean alternating patterns
-    - Reject choppy/unclear rounds with SKIP so avoidable losses don't happen
+    Checks if there is an active streak or alternating pattern:
+    - Returns ('STREAK', sizes[0], streak_len) if streak_len >= 2
+    - Returns ('ALT', next_alt, alt_len) if alternating chain >= 3 (e.g., BIG, SMALL, BIG, SMALL...)
+    - Otherwise returns ('OTHER', None, 0)
     """
-    global loss_streak, last_trend
+    if not sizes:
+        return ("OTHER", None, 0)
 
-    if not list_data or len(list_data) < 8:
-        return {
-            "trend": "SKIP",
-            "confidence": 0,
-            "reason": "Waiting for trend samples"
-        }
-
-    sizes = []
-    for x in list_data[:30]:
-        sz = get_size(x.get("number"))
-        if sz in ("BIG", "SMALL"):
-            sizes.append(sz)
-
-    if len(sizes) < 8:
-        return {
-            "trend": "SKIP",
-            "confidence": 0,
-            "reason": "Waiting for valid trend"
-        }
-
-    if loss_streak >= 2:
-        return {
-            "trend": "SKIP",
-            "confidence": 0,
-            "reason": "Skip after 2 losses"
-        }
-
+    # 1. Streak check (latest results going backward)
     streak_len = 1
     for i in range(1, len(sizes)):
         if sizes[i] == sizes[0]:
@@ -333,81 +333,123 @@ def compute_high_level_signal(list_data):
         else:
             break
 
-    if streak_len >= 3:
-        return {
-            "trend": sizes[0],
-            "confidence": 97 if streak_len >= 4 else 95,
-            "reason": f"{streak_len}-step {sizes[0]} streak"
-        }
-
+    # 2. Alternating check (e.g., sizes[0]='SMALL', sizes[1]='BIG', sizes[2]='SMALL', sizes[3]='BIG')
     alt_len = 1
-    for i in range(1, min(8, len(sizes))):
+    for i in range(1, min(10, len(sizes))):
         if sizes[i] != sizes[i - 1]:
             alt_len += 1
         else:
             break
 
-    if alt_len >= 4:
-        alt_next = "SMALL" if sizes[0] == "BIG" else "BIG"
-        return {
-            "trend": alt_next,
-            "confidence": 96,
-            "reason": f"{alt_len}-step alternating trend"
-        }
+    if streak_len >= 2:
+        return ("STREAK", sizes[0], streak_len)
 
-    weights = [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3]
-    big_score = 0.0
-    small_score = 0.0
-    for i, s in enumerate(sizes[:min(12, len(sizes))]):
-        w = weights[i]
-        if s == "BIG":
-            big_score += w
-        else:
-            small_score += w
+    if alt_len >= 3:
+        next_alt = "SMALL" if sizes[0] == "BIG" else "BIG"
+        return ("ALT", next_alt, alt_len)
 
-    last6 = sizes[:min(6, len(sizes))]
-    b6 = last6.count("BIG")
-    s6 = last6.count("SMALL")
+    return ("OTHER", None, 0)
 
-    last12 = sizes[:min(12, len(sizes))]
-    b12 = last12.count("BIG")
-    s12 = last12.count("SMALL")
+def compute_high_level_signal(list_data):
+    """
+    - Follows BIG streak until broken
+    - Follows SMALL streak until broken
+    - Follows BIG-SMALL alternating trend until broken
+    - Gives RED 🔴 / GREEN 🟢 color prediction for OTHER rounds (not inside streak or alternating trend)
+    - Skips at most 1-2 bets when pattern breaks / looks bad
+    """
+    global consecutive_skips
 
-    if min(b6, s6) >= 3 and streak_len < 3:
-        return {
-            "trend": "SKIP",
-            "confidence": 0,
-            "reason": "Choppy rounds — skipping"
-        }
-
-    score_diff = abs(big_score - small_score)
-    if score_diff < 12:
-        return {
-            "trend": "SKIP",
-            "confidence": 0,
-            "reason": "Weak trend — skipping"
-        }
-
-    if big_score > small_score and b6 >= 4 and b12 >= 7:
-        conf = min(99, 94 + int(score_diff // 8))
+    if not list_data or len(list_data) < 3:
+        if consecutive_skips < MAX_CONSECUTIVE_SKIPS:
+            consecutive_skips += 1
+            return {
+                "trend": "SKIP",
+                "color": "NONE",
+                "confidence": 0,
+                "reason": f"Pattern check skip ({consecutive_skips}/{MAX_CONSECUTIVE_SKIPS})"
+            }
+        consecutive_skips = 0
         return {
             "trend": "BIG",
-            "confidence": conf,
-            "reason": f"BIG trend ({b6}/6 recent, {b12}/12)"
+            "color": "GREEN 🟢",
+            "confidence": 95,
+            "reason": "Default BIG trend after skip limit"
         }
 
-    if small_score > big_score and s6 >= 4 and s12 >= 7:
-        conf = min(99, 94 + int(score_diff // 8))
+    sizes = []
+    nums = []
+    for x in list_data[:25]:
+        sz = get_size(x.get("number"))
+        if sz in ("BIG", "SMALL"):
+            sizes.append(sz)
+            nums.append(int(x.get("number")))
+
+    mode, target_size, pat_len = detect_active_trend_mode(sizes)
+
+    # Active streak or alternating trend: follow strictly without color override
+    if mode == "STREAK" and target_size in ("BIG", "SMALL"):
+        consecutive_skips = 0
+        conf = min(99, 94 + pat_len)
         return {
-            "trend": "SMALL",
+            "trend": target_size,
+            "color": "NONE",
             "confidence": conf,
-            "reason": f"SMALL trend ({s6}/6 recent, {s12}/12)"
+            "reason": f"{target_size} trend ({pat_len}x active)"
         }
+
+    if mode == "ALT" and target_size in ("BIG", "SMALL"):
+        consecutive_skips = 0
+        conf = min(99, 94 + pat_len)
+        return {
+            "trend": target_size,
+            "color": "NONE",
+            "confidence": conf,
+            "reason": f"BIG/SMALL alternating ({pat_len}x active)"
+        }
+
+    # Pattern broke or mixed ("OTHER"): skip up to 1-2 bets max, then give signal + RED/GREEN color
+    prev_pred = current_pred.get("trend")
+    pattern_just_broke = (prev_pred in ("BIG", "SMALL") and len(sizes) >= 2 and sizes[0] != prev_pred)
+
+    if pattern_just_broke and consecutive_skips < MAX_CONSECUTIVE_SKIPS:
+        consecutive_skips += 1
+        return {
+            "trend": "SKIP",
+            "color": "NONE",
+            "confidence": 0,
+            "reason": f"Trend broken — skipping ({consecutive_skips}/{MAX_CONSECUTIVE_SKIPS})"
+        }
+
+    consecutive_skips = 0
+
+    # Weighted trend for OTHER mode + RED/GREEN color prediction
+    weights = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+    big_w = 0
+    small_w = 0
+    for i, s in enumerate(sizes[:min(10, len(sizes))]):
+        w = weights[i]
+        if s == "BIG":
+            big_w += w
+        else:
+            small_w += w
+
+    chosen_size = "BIG" if big_w >= small_w else "SMALL"
+    green_votes = sum(1 for n in nums[:8] if n in (1, 3, 5, 7, 9))
+    red_votes = sum(1 for n in nums[:8] if n in (0, 2, 4, 6, 8))
+
+    if green_votes > red_votes:
+        color_sig = "GREEN 🟢"
+    elif red_votes > green_votes:
+        color_sig = "RED 🔴"
+    else:
+        color_sig = get_color_from_num(nums[0]) if nums else "GREEN 🟢"
 
     return {
-        "trend": "SKIP",
-        "confidence": 0,
-        "reason": "Unclear trend — skipping"
+        "trend": chosen_size,
+        "color": color_sig,
+        "confidence": 95,
+        "reason": f"Trend shift ({chosen_size}) + Color"
     }
 
 def record_real_result_locked(full_period, short_period, pred_trend, actual_size):
@@ -458,13 +500,14 @@ def record_real_result_locked(full_period, short_period, pred_trend, actual_size
     return dict(entry)
 
 def broadcast_instant_result(entry):
+    p_short = str(entry["period"]).rjust(4, "0")
+    pred_f = format_size_fixed(entry["prediction"])
+    res_f = format_size_fixed(entry["result"])
     alert_text = (
         f"⚡ *ROUND RESULT UPDATE*\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🆔 *Period:* `{entry['period']}`\n"
-        f"🎯 *Prediction:* `{format_size_aligned(entry['prediction'])}`\n"
-        f"🎲 *Result:* `{format_size_aligned(entry['result'])}`\n"
-        f"📌 *Status:* *{entry['status_text']}*"
+        f"Period | Prediction | Result\n"
+        f"`{p_short}` | `{pred_f}` | `{res_f}`\n"
+        f"Status: *{entry['status_text']}*"
     )
     recipients = set()
     with state_lock:
@@ -532,6 +575,7 @@ def update_global_prediction():
                     "period_full": next_full,
                     "period_short": next_short,
                     "trend": trend_val,
+                    "color": sig.get("color", "NONE"),
                     "confidence": sig["confidence"],
                     "level": current_pred.get("level", 1),
                     "reason": sig["reason"]
@@ -544,20 +588,21 @@ def update_global_prediction():
                     }
                 save_data()
         else:
-            # Agar API block/slow hai toh bhi Game Period SYNCING mein na atke
             prev_issue, curr_full = get_live_clock_period()
             short_curr = curr_full[-4:]
             last_issue = prev_issue
 
             if current_pred.get("period_full") != curr_full or next_issue != curr_full:
                 next_issue = curr_full
+                sig = compute_high_level_signal(None)
                 current_pred = {
                     "period_full": curr_full,
                     "period_short": short_curr,
-                    "trend": "SKIP",
-                    "confidence": 0,
+                    "trend": sig["trend"],
+                    "color": sig.get("color", "NONE"),
+                    "confidence": sig["confidence"],
                     "level": current_pred.get("level", 1),
-                    "reason": "API unreachable — safe SKIP"
+                    "reason": sig["reason"]
                 }
 
     if new_entry:
@@ -569,21 +614,26 @@ def update_global_prediction():
 def build_premium_signal():
     with state_lock:
         p = dict(current_pred)
-        api_status = last_api_ok
 
     full_period = p.get("period_full") or get_live_clock_period()[1]
     short_period = p.get("period_short") or full_period[-4:]
     timer = get_remaining_seconds()
-    trend_val = p.get("trend", "SKIP")
-    reason_val = p.get("reason", "Trend check")
+    trend_val = p.get("trend", "BIG")
+    color_val = p.get("color", "NONE")
+    reason_val = p.get("reason", "Trend active")
 
     if trend_val == "SKIP":
-        signal_display = "⏭️ *SKIP (NO SAFE TREND)*"
+        signal_line = "🎯 *SIGNAL:*  ⏭️ *SKIP*"
+        color_line = ""
         acc_display = "SAFE SKIP"
-        lvl_display = "PROTECTED" if api_status else "API RETRY"
+        lvl_display = "SKIP PROTECT"
     else:
-        aligned_trend = format_size_aligned(trend_val)
-        signal_display = f"*{aligned_trend}*"
+        aligned_trend = format_size_fixed(trend_val)
+        signal_line = f"🎯 *SIGNAL:*  `{aligned_trend}`"
+        if color_val and color_val != "NONE":
+            color_line = f"\n🎨 *COLOR:*   *{color_val}*"
+        else:
+            color_line = ""
         acc_display = f"{p.get('confidence', 95)}%"
         level_map = {1: "SAFE LEVEL 1", 2: "RECOVERY LEVEL 2", 3: "SURESHOT LEVEL 3"}
         lvl_display = level_map.get(p.get("level", 1), "SAFE LEVEL 1")
@@ -599,7 +649,7 @@ def build_premium_signal():
 📍 *Period Short:* `{short_period}`
 ⏱ *Countdown:* `00:{timer:02d}`
 
-🎯 *SIGNAL:*  {signal_display}
+{signal_line}{color_line}
 🧠 *Trend:* `{reason_val}`
 
 🛡️ *Level:* {lvl_display}
@@ -649,6 +699,7 @@ def build_history_text():
 📜 *STEP-BY-STEP HISTORY*
 🆔 *Active Period:* `{active_period}`
 
+Period | Prediction | Result
 ━━━━━━━━━━━━━━━━━━━━━━━━
 ⏳ Real result aate hi yahan *WIN ✅* / *LOSS ❌* dikhega.
 """.strip()
@@ -656,17 +707,18 @@ def build_history_text():
     lines = [
         "📜 *STEP-BY-STEP HISTORY*",
         f"🆔 *Active Period:* `{active_period}`",
+        "Period | Prediction | Result",
         "━━━━━━━━━━━━━━━━━━━━━━━━"
     ]
 
-    for h in completed:
+    for idx, h in enumerate(completed, start=1):
         p_short = str(h.get("period", "----")).rjust(4, "0")
-        pred_aligned = format_size_aligned(h.get("prediction", "-"))
-        res_aligned = format_size_aligned(h.get("result", "-"))
+        pred_f = format_size_fixed(h.get("prediction", "-"))
+        res_f = format_size_fixed(h.get("result", "-"))
         status_label = "WIN ✅" if h.get("status") == "WIN" else "LOSS ❌"
         lines.append(
-            f"🆔 `{p_short}` | 🎯 `{pred_aligned}` | 🎲 `{res_aligned}`\n"
-            f"   └─ Result: *{status_label}*"
+            f"#{idx} `{p_short}` | `{pred_f}` | `{res_f}`\n"
+            f"   └─ *{status_label}*"
         )
 
     return "\n".join(lines)
@@ -803,7 +855,7 @@ def router(msg):
         bot.send_message(cid, build_total_users_text(), reply_markup=main_menu())
 
     elif text == "🗑 Clear History":
-        global history_list, total_wins, total_losses, loss_streak, last_trend, given_predictions
+        global history_list, total_wins, total_losses, loss_streak, last_trend, given_predictions, consecutive_skips
         with state_lock:
             history_list = []
             total_wins = 0
@@ -811,6 +863,7 @@ def router(msg):
             loss_streak = 0
             last_trend = None
             given_predictions = {}
+            consecutive_skips = 0
             current_pred["level"] = 1
             save_data()
         bot.send_message(cid, "🗑 *History + Stats cleared!*", reply_markup=main_menu())
