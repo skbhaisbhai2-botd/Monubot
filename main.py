@@ -43,6 +43,7 @@ user_modes = {}
 known_users = set()
 action_history = []
 
+
 def load_data():
     global known_users, action_history
     try:
@@ -58,12 +59,14 @@ def load_data():
     except Exception:
         action_history = []
 
+
 def save_users():
     try:
         with open(USERS_FILE, "w", encoding="utf-8") as f:
             json.dump(list(known_users), f)
     except Exception as e:
         logger.warning(f"Could not save users: {e}")
+
 
 def add_history(user_id: int, action: str):
     entry = {
@@ -80,21 +83,26 @@ def add_history(user_id: int, action: str):
     except Exception:
         pass
 
+
 # ======================== FLASK SERVER (24/7 UPTIME) ========================
 flask_app = Flask(__name__)
+
 
 @flask_app.route("/")
 def home():
     return "VIP Encryptor + Cracker Bot is alive and running 24/7!", 200
 
+
 @flask_app.route("/health")
 def health():
     return "OK", 200
+
 
 def run_flask_server():
     port = int(os.environ.get("PORT", 10000))
     print(f"✅ Flask 24/7 server starting on port {port}")
     flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
+
 
 # ======================== EMOJI CIPHER ========================
 EMOJI_MAP = {
@@ -105,17 +113,21 @@ EMOJI_MAP = {
 }
 REVERSE_EMOJI = {v: k for k, v in EMOJI_MAP.items()}
 
+
 def text_to_emojis(plain: str) -> str:
     return ''.join(EMOJI_MAP[c] for c in plain.encode("utf-8").hex())
 
+
 def data_to_emojis(data: bytes) -> str:
     return ''.join(EMOJI_MAP[c] for c in data.hex())
+
 
 def emojis_to_data(emoji_str: str) -> bytes:
     hex_str = ''.join(REVERSE_EMOJI.get(c, '') for c in emoji_str if c in REVERSE_EMOJI)
     if len(hex_str) % 2 != 0:
         raise ValueError("Invalid emoji payload")
     return bytes.fromhex(hex_str)
+
 
 # ======================== CRYPTO ========================
 def derive_key(password: str, salt: bytes) -> bytes:
@@ -128,6 +140,7 @@ def derive_key(password: str, salt: bytes) -> bytes:
     )
     return kdf.derive(password.encode("utf-8"))
 
+
 def encrypt_data(plaintext: bytes, password: str) -> bytes:
     salt = os.urandom(16)
     key = derive_key(password, salt)
@@ -135,6 +148,7 @@ def encrypt_data(plaintext: bytes, password: str) -> bytes:
     aesgcm = AESGCM(key)
     ciphertext = aesgcm.encrypt(nonce, plaintext, None)
     return salt + nonce + ciphertext
+
 
 def decrypt_data(encrypted: bytes, password: str) -> bytes:
     if len(encrypted) < 28:
@@ -146,9 +160,11 @@ def decrypt_data(encrypted: bytes, password: str) -> bytes:
     aesgcm = AESGCM(key)
     return aesgcm.decrypt(nonce, ciphertext, None)
 
+
 def generate_secure_password(length: int = 8) -> str:
     chars = string.ascii_letters + string.digits + "@#$%"
     return "".join(random.choice(chars) for _ in range(length))
+
 
 # ======================== FAST PREMIUM HTML + EMOJI LOGO/LINK + LONG CANVAS ========================
 def create_encrypted_html(emoji_payload: str) -> str:
@@ -279,6 +295,7 @@ document.getElementById('passwordInput').addEventListener('keypress',function(e)
 </body>
 </html>"""
 
+
 # ======================== CRACK HELPERS ========================
 def extract_passwords(html: str) -> list:
     patterns = [
@@ -291,6 +308,7 @@ def extract_passwords(html: str) -> list:
         for m in re.finditer(pat, html, re.IGNORECASE):
             found.add(m.group(1))
     return list(found)
+
 
 def strip_protections_and_firebase(html: str, new_password: str = "ADITYA") -> str:
     html = re.sub(r'oncontextmenu\s*=\s*["\'][^"\']*["\']', '', html, flags=re.I)
@@ -321,6 +339,7 @@ setTimeout(function(){{b.click();}},400);
         html += simple_unlock
     return html
 
+
 # ======================== KEYBOARD ========================
 def get_main_keyboard():
     keyboard = [
@@ -329,6 +348,7 @@ def get_main_keyboard():
         [KeyboardButton("👥 Total Users"), KeyboardButton("📜 All History")],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+
 
 # ======================== HANDLERS ========================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -352,6 +372,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Pehle option select karo, phir file bhejo."
     )
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=get_main_keyboard())
+
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -423,6 +444,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
             reply_markup=get_main_keyboard()
         )
+
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -536,6 +558,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.exception("Error")
         await update.message.reply_text(f"❌ Error: <code>{str(e)}</code>", parse_mode="HTML")
 
+
 # ======================== MAIN ========================
 async def run_bot():
     load_data()
@@ -558,9 +581,11 @@ async def run_bot():
             await app.stop()
             await app.shutdown()
 
+
 def main():
     threading.Thread(target=run_flask_server, daemon=True).start()
     asyncio.run(run_bot())
+
 
 if __name__ == "__main__":
     main()
