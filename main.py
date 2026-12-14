@@ -26,6 +26,8 @@ from telegram.ext import (
 BOT_TOKEN = "9003402170:AAHfJJy7edyjFxFsja0YqQoMOKR4Q9G87jY"
 CHANNEL_LINK = "https://t.me/+UemRGWr-B2wzMmFl"
 BRAND_LOGO_TEXT = "ADITYA RAJPUT VIP"
+VAULT_TITLE_TEXT = "VIP ROYAL VAULT"
+CS_LABEL_TEXT = "CUSTOMER SERVICE"
 
 USERS_FILE = "bot_users.json"
 HISTORY_FILE = "bot_history.json"
@@ -166,49 +168,153 @@ def generate_secure_password(length: int = 8) -> str:
     return "".join(random.choice(chars) for _ in range(length))
 
 
-# ======================== FAST PREMIUM HTML + EMOJI LOGO/LINK + LONG CANVAS ========================
+# ======================== ROYAL GOLD & VIOLET HTML + EMOJI LOGO/LINK + LONG CANVAS ========================
 def create_encrypted_html(emoji_payload: str) -> str:
     encoded_logo_emojis = text_to_emojis(BRAND_LOGO_TEXT)
+    encoded_title_emojis = text_to_emojis(VAULT_TITLE_TEXT)
+    encoded_cs_label_emojis = text_to_emojis(CS_LABEL_TEXT)
     encoded_link_emojis = text_to_emojis(CHANNEL_LINK)
-    dummy_padding = ''.join(random.choice(list(EMOJI_MAP.values())) for _ in range(4000))
+    dummy_padding = ''.join(random.choice(list(EMOJI_MAP.values())) for _ in range(5000))
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>⚡ VIP FAST VAULT</title>
+<title>👑 ROYAL VAULT</title>
 <style>
 *{{box-sizing:border-box;user-select:none;-webkit-user-select:none}}
-body{{background:#05060a;color:#00ffcc;font-family:'Courier New',monospace;margin:0;padding:18px;display:flex;flex-direction:column;align-items:center;min-height:100vh}}
-.vault-box{{width:100%;max-width:420px;background:#0f131d;border:2px solid #00ffcc;border-radius:18px;padding:24px;box-shadow:0 0 28px rgba(0,255,204,0.25);text-align:center;margin-bottom:16px}}
-.badge{{display:inline-block;padding:6px 12px;border-radius:999px;background:rgba(0,255,204,0.12);border:1px solid rgba(0,255,204,0.45);font-size:12px;margin-bottom:12px}}
-h2{{margin:6px 0 10px;font-size:22px;color:#00ffcc}}
-input{{width:100%;padding:12px;margin:10px 0 14px;border:1px solid #00ffcc;background:#05060a;color:#00ffcc;border-radius:10px;font-size:16px;text-align:center;letter-spacing:2px;outline:none}}
-.btn-unlock{{width:100%;padding:12px;border:none;border-radius:10px;background:#00ffcc;color:#05060a;font-weight:bold;font-size:15px;cursor:pointer}}
-.btn-unlock:hover{{filter:brightness(1.1)}}
-.btn-cs{{display:block;width:100%;margin-top:12px;padding:11px;border-radius:10px;background:#162238;color:#7ef9ff;border:1px solid #00d4ff;text-decoration:none;font-weight:bold;font-size:14px;cursor:pointer}}
-.canvas-wrap{{width:100%;max-width:420px;max-height:240px;overflow-y:auto;border:1px solid rgba(0,255,204,0.35);border-radius:14px;background:#090c12;padding:8px}}
-canvas{{width:100%;display:block;border-radius:10px}}
-#error{{color:#ff4d4d;margin-top:10px;font-size:13px;font-weight:bold}}
+body{{
+  background:radial-gradient(circle at top,#24113d 0%,#12091f 48%,#07050c 100%);
+  color:#ffd166;
+  font-family:'Trebuchet MS','Segoe UI',sans-serif;
+  margin:0;
+  padding:20px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  min-height:100vh
+}}
+.vault-box{{
+  width:100%;
+  max-width:430px;
+  background:linear-gradient(160deg,rgba(36,18,64,0.95),rgba(14,10,28,0.98));
+  border:2px solid #f5b700;
+  border-radius:22px;
+  padding:26px 22px;
+  box-shadow:0 0 36px rgba(245,183,0,0.28),0 0 60px rgba(168,85,247,0.22);
+  text-align:center;
+  margin-bottom:18px
+}}
+.badge{{
+  display:inline-block;
+  padding:7px 15px;
+  border-radius:999px;
+  background:linear-gradient(90deg,rgba(245,183,0,0.18),rgba(236,72,153,0.18));
+  border:1px solid rgba(255,209,102,0.65);
+  color:#ffe699;
+  font-size:12px;
+  font-weight:bold;
+  letter-spacing:1.2px;
+  margin-bottom:14px
+}}
+h2{{
+  margin:4px 0 12px;
+  font-size:23px;
+  letter-spacing:1.5px;
+  background:linear-gradient(90deg,#ffd166,#ff7eb6,#c084fc);
+  -webkit-background-clip:text;
+  -webkit-text-fill-color:transparent
+}}
+input{{
+  width:100%;
+  padding:13px 14px;
+  margin:10px 0 14px;
+  border:1.5px solid #e879f9;
+  background:#090612;
+  color:#fde68a;
+  border-radius:12px;
+  font-size:16px;
+  text-align:center;
+  letter-spacing:3px;
+  outline:none;
+  box-shadow:inset 0 0 12px rgba(232,121,249,0.2)
+}}
+input:focus{{
+  border-color:#ffd166;
+  box-shadow:0 0 14px rgba(255,209,102,0.45)
+}}
+.btn-unlock{{
+  width:100%;
+  padding:13px;
+  border:none;
+  border-radius:12px;
+  background:linear-gradient(90deg,#f59e0b,#fbbf24,#ec4899);
+  color:#14081f;
+  font-weight:900;
+  font-size:15px;
+  letter-spacing:1px;
+  cursor:pointer;
+  box-shadow:0 6px 20px rgba(236,72,153,0.35)
+}}
+.btn-unlock:hover{{filter:brightness(1.08)}}
+.btn-cs{{
+  display:block;
+  width:100%;
+  margin-top:12px;
+  padding:12px;
+  border-radius:12px;
+  background:linear-gradient(90deg,rgba(139,92,246,0.25),rgba(236,72,153,0.25));
+  color:#f5d0fe;
+  border:1px solid rgba(244,114,182,0.65);
+  text-decoration:none;
+  font-weight:bold;
+  font-size:14px;
+  letter-spacing:0.8px;
+  cursor:pointer
+}}
+.canvas-wrap{{
+  width:100%;
+  max-width:430px;
+  max-height:260px;
+  overflow-y:auto;
+  border:1.5px solid rgba(245,183,0,0.45);
+  border-radius:16px;
+  background:#0b0716;
+  padding:10px;
+  box-shadow:0 0 25px rgba(139,92,246,0.2)
+}}
+canvas{{
+  width:100%;
+  display:block;
+  border-radius:12px
+}}
+#error{{
+  color:#fb7185;
+  margin-top:12px;
+  font-size:13px;
+  font-weight:bold
+}}
 </style>
 </head>
 <body oncontextmenu="return false;" onselectstart="return false;" ondragstart="return false;">
 <div class="vault-box">
 <div class="badge" id="logoBadge"></div>
-<h2>🔒 VIP SECURED VAULT</h2>
+<h2 id="vaultTitle"></h2>
 <input type="password" id="passwordInput" placeholder="********" autofocus>
-<button class="btn-unlock" onclick="unlockContent()">⚡ UNLOCK FAST</button>
-<a class="btn-cs" id="csBtn" href="#">💬 CUSTOMER SERVICE</a>
+<button class="btn-unlock" onclick="unlockContent()">👑 UNLOCK ROYAL VAULT</button>
+<a class="btn-cs" id="csBtn" href="#"></a>
 <div id="error"></div>
 </div>
 
-<div class="canvas-wrap" title="Long Visual Payload">
-<canvas id="longVisualCanvas" width="760" height="2200"></canvas>
+<div class="canvas-wrap">
+<canvas id="longVisualCanvas" width="760" height="2400"></canvas>
 </div>
 
 <div id="encryptedPayload" style="display:none;">{emoji_payload}</div>
 <div id="encodedLogo" style="display:none;">{encoded_logo_emojis}</div>
+<div id="encodedTitle" style="display:none;">{encoded_title_emojis}</div>
+<div id="encodedCsLabel" style="display:none;">{encoded_cs_label_emojis}</div>
 <div id="encodedLink" style="display:none;">{encoded_link_emojis}</div>
 <div style="display:none;opacity:0;font-size:1px;">{dummy_padding}</div>
 
@@ -227,9 +333,15 @@ function emojisToText(emojiStr){{
 
 (function initVaultUI(){{
   const logoText=emojisToText(document.getElementById('encodedLogo').innerText.trim());
+  const titleText=emojisToText(document.getElementById('encodedTitle').innerText.trim());
+  const csLabel=emojisToText(document.getElementById('encodedCsLabel').innerText.trim());
   const csUrl=emojisToText(document.getElementById('encodedLink').innerText.trim());
+
   document.getElementById('logoBadge').innerText='👑 '+logoText;
+  document.getElementById('vaultTitle').innerText='🔐 '+titleText;
+
   const csBtn=document.getElementById('csBtn');
+  csBtn.innerText='💬 '+csLabel;
   csBtn.href=csUrl;
   csBtn.target='_blank';
   csBtn.rel='noopener noreferrer';
@@ -237,25 +349,26 @@ function emojisToText(emojiStr){{
   const canvas=document.getElementById('longVisualCanvas');
   const ctx=canvas.getContext('2d');
   const grad=ctx.createLinearGradient(0,0,0,canvas.height);
-  grad.addColorStop(0,'#0c1624');
-  grad.addColorStop(0.5,'#121d30');
-  grad.addColorStop(1,'#090e17');
+  grad.addColorStop(0,'#22103b');
+  grad.addColorStop(0.5,'#150b29');
+  grad.addColorStop(1,'#090512');
   ctx.fillStyle=grad;
   ctx.fillRect(0,0,canvas.width,canvas.height);
-  ctx.fillStyle='#00ffcc';
-  ctx.font='bold 24px monospace';
-  ctx.fillText('👑 '+logoText+' • LONG VISUAL STREAM',24,44);
 
-  const payload=document.getElementById('encryptedPayload').innerText.trim();
-  ctx.font='22px serif';
-  let x=24, y=92, idx=0;
-  while(y < canvas.height - 24 && idx < payload.length){{
+  ctx.fillStyle='#ffd166';
+  ctx.font='bold 22px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  ctx.fillText('👑 '+logoText+' • 🍎🍌🍒🍇🍉🍊🍋🍍🍑🥝🥥🍅🍆🥑🥦🥕',20,42);
+
+  const payload=Array.from(document.getElementById('encryptedPayload').innerText.trim());
+  ctx.font='24px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  let x=22, y=92, idx=0;
+  while(y < canvas.height - 28 && idx < payload.length){{
     ctx.fillText(payload[idx], x, y);
-    x += 28;
+    x += 34;
     idx++;
-    if(x > canvas.width - 36){{
-      x = 24;
-      y += 32;
+    if(x > canvas.width - 42){{
+      x = 22;
+      y += 38;
     }}
   }}
 }})();
@@ -271,7 +384,7 @@ async function unlockContent(){{
   const errorDiv=document.getElementById('error');
   if(!password){{ errorDiv.innerText="⚠️ Enter password!"; return; }}
   try{{
-    errorDiv.innerText="⚡ Decrypting...";
+    errorDiv.innerText="👑 Unlocking Vault...";
     const rawData=emojisToBytes(document.getElementById('encryptedPayload').innerText.trim());
     const salt=rawData.slice(0,16);
     const iv=rawData.slice(16,28);
@@ -359,7 +472,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     text = (
         "╔══════════════════════════════╗\n"
-        f"   🌟 <b>{BRAND_LOGO_TEXT}</b> 🌟\n"
+        f"   👑 <b>{BRAND_LOGO_TEXT}</b> 👑\n"
         "╚══════════════════════════════╝\n\n"
         f"📢 <b>Channel:</b> {CHANNEL_LINK}\n\n"
         "⚡ <b>Options:</b>\n"
@@ -477,7 +590,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"📁 <code>{enc_name}</code>\n"
                     f"📦 {size_kb:.1f} KB\n\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
-                    f"🛡️ Protected with AES-256-GCM + Emoji Cipher + Long Canvas\n"
+                    f"👑 Protected with AES-256-GCM + Emoji Cipher + Royal Canvas\n"
                     f"📢 <b>Channel:</b> {CHANNEL_LINK}"
                 ),
                 parse_mode="HTML"
