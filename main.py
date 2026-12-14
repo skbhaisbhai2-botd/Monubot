@@ -168,13 +168,13 @@ def generate_secure_password(length: int = 8) -> str:
     return "".join(random.choice(chars) for _ in range(length))
 
 
-# ======================== ROYAL GOLD & VIOLET HTML + EMOJI LOGO/LINK + LONG CANVAS ========================
+# ======================== ROYAL GOLD & VIOLET HTML + ANIMATED WIN/LOSS GRAPH ========================
 def create_encrypted_html(emoji_payload: str) -> str:
     encoded_logo_emojis = text_to_emojis(BRAND_LOGO_TEXT)
     encoded_title_emojis = text_to_emojis(VAULT_TITLE_TEXT)
     encoded_cs_label_emojis = text_to_emojis(CS_LABEL_TEXT)
     encoded_link_emojis = text_to_emojis(CHANNEL_LINK)
-    dummy_padding = ''.join(random.choice(list(EMOJI_MAP.values())) for _ in range(5000))
+    dummy_padding = ''.join(random.choice(list(EMOJI_MAP.values())) for _ in range(4000))
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -273,19 +273,18 @@ input:focus{{
   letter-spacing:0.8px;
   cursor:pointer
 }}
-.canvas-wrap{{
+.graph-wrap{{
   width:100%;
   max-width:430px;
-  max-height:260px;
-  overflow-y:auto;
-  border:1.5px solid rgba(245,183,0,0.45);
-  border-radius:16px;
-  background:#0b0716;
-  padding:10px;
-  box-shadow:0 0 25px rgba(139,92,246,0.2)
+  border:1.5px solid rgba(245,183,0,0.55);
+  border-radius:18px;
+  background:linear-gradient(180deg,#1a0c2e 0%,#0c0718 100%);
+  padding:12px;
+  box-shadow:0 0 28px rgba(168,85,247,0.25)
 }}
 canvas{{
   width:100%;
+  height:320px;
   display:block;
   border-radius:12px
 }}
@@ -307,8 +306,8 @@ canvas{{
 <div id="error"></div>
 </div>
 
-<div class="canvas-wrap">
-<canvas id="longVisualCanvas" width="760" height="2400"></canvas>
+<div class="graph-wrap">
+<canvas id="winLossCanvas" width="800" height="640"></canvas>
 </div>
 
 <div id="encryptedPayload" style="display:none;">{emoji_payload}</div>
@@ -331,7 +330,7 @@ function emojisToText(emojiStr){{
   return new TextDecoder().decode(emojisToBytes(emojiStr));
 }}
 
-(function initVaultUI(){{
+(function initVaultAndGraph(){{
   const logoText=emojisToText(document.getElementById('encodedLogo').innerText.trim());
   const titleText=emojisToText(document.getElementById('encodedTitle').innerText.trim());
   const csLabel=emojisToText(document.getElementById('encodedCsLabel').innerText.trim());
@@ -346,31 +345,113 @@ function emojisToText(emojiStr){{
   csBtn.target='_blank';
   csBtn.rel='noopener noreferrer';
 
-  const canvas=document.getElementById('longVisualCanvas');
+  const canvas=document.getElementById('winLossCanvas');
   const ctx=canvas.getContext('2d');
-  const grad=ctx.createLinearGradient(0,0,0,canvas.height);
-  grad.addColorStop(0,'#22103b');
-  grad.addColorStop(0.5,'#150b29');
-  grad.addColorStop(1,'#090512');
-  ctx.fillStyle=grad;
-  ctx.fillRect(0,0,canvas.width,canvas.height);
+  const W=canvas.width;
+  const H=canvas.height;
 
-  ctx.fillStyle='#ffd166';
-  ctx.font='bold 22px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
-  ctx.fillText('👑 '+logoText+' • 🍎🍌🍒🍇🍉🍊🍋🍍🍑🥝🥥🍅🍆🥑🥦🥕',20,42);
+  // Mostly WIN points, only 2 LOSS points in fixed window
+  const basePattern=['W','W','W','L','W','W','W','W','W','L','W','W','W','W','W','W'];
+  let tick=0;
+  let lastFrame=0;
 
-  const payload=Array.from(document.getElementById('encryptedPayload').innerText.trim());
-  ctx.font='24px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
-  let x=22, y=92, idx=0;
-  while(y < canvas.height - 28 && idx < payload.length){{
-    ctx.fillText(payload[idx], x, y);
-    x += 34;
-    idx++;
-    if(x > canvas.width - 42){{
-      x = 22;
-      y += 38;
+  function drawGraph(now){{
+    if(now - lastFrame > 240){{
+      lastFrame = now;
+      tick++;
     }}
+
+    const bgGrad=ctx.createLinearGradient(0,0,0,H);
+    bgGrad.addColorStop(0,'#1e0d38');
+    bgGrad.addColorStop(1,'#090512');
+    ctx.fillStyle=bgGrad;
+    ctx.fillRect(0,0,W,H);
+
+    // Header bar
+    ctx.fillStyle='#ffd166';
+    ctx.font='bold 24px Trebuchet MS, sans-serif';
+    ctx.fillText('👑 '+logoText+' • WIN / LOSS LIVE GRAPH',24,42);
+
+    ctx.font='bold 18px Trebuchet MS, sans-serif';
+    ctx.fillStyle='#34d399';
+    ctx.fillText('● WIN: HIGH (14)',24,74);
+    ctx.fillStyle='#fb7185';
+    ctx.fillText('● LOSS: LOW (2)',210,74);
+
+    // Center baseline
+    const midY = 350;
+    ctx.strokeStyle='rgba(255,209,102,0.22)';
+    ctx.lineWidth=2;
+    ctx.setLineDash([8,8]);
+    ctx.beginPath();
+    ctx.moveTo(24, midY);
+    ctx.lineTo(W-24, midY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const count = basePattern.length;
+    const leftPad = 36;
+    const rightPad = 36;
+    const usableW = W - leftPad - rightPad;
+    const stepX = usableW / (count - 1);
+
+    const points = [];
+    for(let i=0;i<count;i++){{
+      const kind = basePattern[(i + tick) % count];
+      const wave = Math.sin((now / 260) + i * 0.75) * 18;
+      const x = leftPad + i * stepX;
+      let y;
+      if(kind === 'W'){{
+        // Upper WIN zone (above midY)
+        y = 140 + ((i * 19 + tick * 7) % 130) + wave;
+        y = Math.max(115, Math.min(midY - 38, y));
+      }} else {{
+        // Lower LOSS zone (below midY, only 2 items)
+        y = midY + 75 + ((i * 13 + tick * 5) % 85) + (wave * 0.45);
+        y = Math.max(midY + 55, Math.min(H - 65, y));
+      }}
+      points.push({{x, y, kind}});
+    }}
+
+    // Smooth animated line connecting points
+    ctx.strokeStyle='#f5b700';
+    ctx.lineWidth=4;
+    ctx.beginPath();
+    points.forEach((pt, idx) => {{
+      if(idx === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
+    }});
+    ctx.stroke();
+
+    // Draw vertical stems & WIN / LOSS markers
+    points.forEach((pt) => {{
+      const isWin = pt.kind === 'W';
+      ctx.strokeStyle = isWin ? 'rgba(52,211,153,0.45)' : 'rgba(251,113,133,0.55)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, midY);
+      ctx.lineTo(pt.x, pt.y);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, isWin ? 9 : 10, 0, Math.PI * 2);
+      ctx.fillStyle = isWin ? '#10b981' : '#f43f5e';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = isWin ? '#d1fae5' : '#ffe4e6';
+      ctx.stroke();
+
+      ctx.font = 'bold 15px Trebuchet MS, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isWin ? '#6ee7b7' : '#fda4af';
+      ctx.fillText(isWin ? 'WIN' : 'LOSS', pt.x, isWin ? pt.y - 14 : pt.y + 22);
+      ctx.textAlign = 'left';
+    }});
+
+    requestAnimationFrame(drawGraph);
   }}
+
+  requestAnimationFrame(drawGraph);
 }})();
 
 document.addEventListener('keydown',function(e){{
@@ -590,7 +671,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"📁 <code>{enc_name}</code>\n"
                     f"📦 {size_kb:.1f} KB\n\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
-                    f"👑 Protected with AES-256-GCM + Emoji Cipher + Royal Canvas\n"
+                    f"👑 Protected with AES-256-GCM + Emoji Cipher + Live Win/Loss Graph\n"
                     f"📢 <b>Channel:</b> {CHANNEL_LINK}"
                 ),
                 parse_mode="HTML"
