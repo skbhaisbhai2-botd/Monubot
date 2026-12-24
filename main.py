@@ -1,4 +1,3 @@
-
 import os
 import re
 import time
@@ -19,7 +18,7 @@ from telebot import types
 # CONFIGURATION
 # ==========================================
 
-BOT_TOKEN = os.getenv("9027356433:AAFiGZXXl4TTzykVIi28VZNbtxJioLD6oTE"")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9027356433:AAFiGZXXl4TTzykVIi28VZNbtxJioLD6oTE")
 
 BOT_NAME = "PUBLIC HTML DOWNLOADER"
 
