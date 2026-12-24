@@ -22,8 +22,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "9027356433:AAFiGZXXl4TTzykVIi28VZNbtxJioLD6o
 
 BOT_NAME = "PUBLIC HTML DOWNLOADER"
 
-MAX_FILE_SIZE = 3 * 1024 * 1024
-REQUEST_TIMEOUT = 30
+MAX_FILE_SIZE = 10 * 1024 * 1024
+REQUEST_TIMEOUT = 45
 MAX_REDIRECTS = 5
 
 logging.basicConfig(
@@ -115,6 +115,26 @@ def is_public_url(url):
 
 
 # ==========================================
+# ENCODING HELPER
+# ==========================================
+
+def detect_encoding(content: bytes, response_charset: str | None) -> str:
+    if response_charset:
+        return response_charset
+
+    head_sample = content[:4096].decode("latin-1", errors="ignore")
+    meta_match = re.search(
+        r'<meta[^>]+charset=["\']?\s*([a-zA-Z0-9._-]+)',
+        head_sample,
+        re.I
+    )
+    if meta_match:
+        return meta_match.group(1)
+
+    return "utf-8"
+
+
+# ==========================================
 # FETCH HTML
 # ==========================================
 
@@ -125,8 +145,15 @@ async def fetch_html(url):
     )
 
     headers = {
-        "User-Agent": "Mozilla/5.0 PublicHTMLBot/1.0",
-        "Accept": "text/html"
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
+        "Connection": "keep-alive"
     }
 
     connector = aiohttp.TCPConnector(
@@ -175,7 +202,10 @@ async def fetch_html(url):
                     "Content-Type", ""
                 ).lower()
 
-                if "text/html" not in content_type:
+                if (
+                    "text/html" not in content_type
+                    and "application/xhtml+xml" not in content_type
+                ):
                     raise ValueError(
                         "URL did not return an HTML page."
                     )
@@ -186,21 +216,44 @@ async def fetch_html(url):
                 ):
                     raise ValueError("HTML file is too large.")
 
-                content = await response.content.read(
-                    MAX_FILE_SIZE + 1
-                )
+                chunks = []
+                total_bytes = 0
 
-                if len(content) > MAX_FILE_SIZE:
-                    raise ValueError("HTML file is too large.")
+                async for chunk in response.content.iter_chunked(65536):
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_FILE_SIZE:
+                        raise ValueError("HTML file is too large.")
+                    chunks.append(chunk)
 
-                encoding = response.charset or "utf-8"
+                content = b"".join(chunks)
 
-                html = content.decode(
-                    encoding,
-                    errors="replace"
-                )
+                if not content.strip():
+                    raise ValueError("Received empty HTML response.")
 
-                return html, str(response.url)
+                encoding = detect_encoding(content, response.charset)
+
+                try:
+                    html = content.decode(encoding, errors="replace")
+                except LookupError:
+                    html = content.decode("utf-8", errors="replace")
+
+                final_url = str(response.url)
+
+                # Local browser mein relative CSS/JS/images ke liye <base> tag add karein
+                if "<base" not in html.lower():
+                    base_tag = f'<base href="{final_url}">'
+                    if re.search(r"<head[^>]*>", html, re.I):
+                        html = re.sub(
+                            r"(<head[^>]*>)",
+                            rf"\1\n    {base_tag}",
+                            html,
+                            count=1,
+                            flags=re.I
+                        )
+                    else:
+                        html = f"{base_tag}\n{html}"
+
+                return html, final_url
 
         raise ValueError("Maximum redirects exceeded.")
 
@@ -393,12 +446,19 @@ def handle_url(message):
 
         file_size = os.path.getsize(filename)
 
+        safe_host = re.sub(
+            r"[^a-zA-Z0-9._-]",
+            "_",
+            urlparse(final_url).hostname or "website"
+        )
+        download_name = f"{safe_host}.html"
+
         with open(filename, "rb") as html_file:
 
             bot.send_document(
                 message.chat.id,
                 html_file,
-                visible_file_name="website.html",
+                visible_file_name=download_name,
                 caption=(
                     "✅ <b>HTML Download Complete</b>\n\n"
                     f"📄 Size: {file_size} bytes\n"
