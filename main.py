@@ -6,12 +6,15 @@ import logging
 import tempfile
 import ipaddress
 import socket
+import threading
 
 from urllib.parse import urlparse, urljoin
 
 import aiohttp
 import telebot
 from telebot import types
+from flask import Flask
+from playwright.async_api import async_playwright
 
 
 # ==========================================
@@ -22,9 +25,11 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "9027356433:AAFiGZXXl4TTzykVIi28VZNbtxJioLD6o
 
 BOT_NAME = "PUBLIC HTML DOWNLOADER"
 
-MAX_FILE_SIZE = 10 * 1024 * 1024
-REQUEST_TIMEOUT = 45
+MAX_FILE_SIZE = 15 * 1024 * 1024
+REQUEST_TIMEOUT = 60
 MAX_REDIRECTS = 5
+
+PORT = int(os.getenv("PORT", "8080"))
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,6 +50,39 @@ bot = telebot.TeleBot(
 total_requests = 0
 successful_downloads = 0
 failed_downloads = 0
+
+
+# ==========================================
+# FLASK KEEP-ALIVE SERVER
+# ==========================================
+
+app = Flask(__name__)
+
+
+@app.route("/")
+def home():
+    return {
+        "status": "running",
+        "bot": BOT_NAME,
+        "total_requests": total_requests,
+        "successful_downloads": successful_downloads,
+        "failed_downloads": failed_downloads
+    }, 200
+
+
+@app.route("/health")
+def health():
+    return "OK", 200
+
+
+def run_flask():
+    logger.info("Flask server starting on 0.0.0.0:%s...", PORT)
+    app.run(
+        host="0.0.0.0",
+        port=PORT,
+        debug=False,
+        use_reloader=False
+    )
 
 
 # ==========================================
@@ -115,14 +153,14 @@ def is_public_url(url):
 
 
 # ==========================================
-# ENCODING HELPER
+# ENCODING & HTML HELPERS
 # ==========================================
 
 def detect_encoding(content: bytes, response_charset: str | None) -> str:
     if response_charset:
         return response_charset
 
-    head_sample = content[:4096].decode("latin-1", errors="ignore")
+    head_sample = content[:8192].decode("latin-1", errors="ignore")
     meta_match = re.search(
         r'<meta[^>]+charset=["\']?\s*([a-zA-Z0-9._-]+)',
         head_sample,
@@ -134,12 +172,34 @@ def detect_encoding(content: bytes, response_charset: str | None) -> str:
     return "utf-8"
 
 
+def inject_base_tag(html: str, final_url: str) -> str:
+    if "<base" in html.lower():
+        return html
+
+    base_tag = f'<base href="{final_url}">'
+    if re.search(r"<head[^>]*>", html, re.I):
+        return re.sub(
+            r"(<head[^>]*>)",
+            rf"\1\n    {base_tag}",
+            html,
+            count=1,
+            flags=re.I
+        )
+    return f"{base_tag}\n{html}"
+
+
+def looks_like_js_shell(html: str) -> bool:
+    stripped = re.sub(r"<script\b[^>]*>.*?</script>", "", html, flags=re.I | re.S)
+    text_only = re.sub(r"<[^>]+>", " ", stripped)
+    text_only = re.sub(r"\s+", " ", text_only).strip()
+    return len(text_only) < 80 and ("__next" in html.lower() or "id=\"root\"" in html.lower() or "id=\"app\"" in html.lower())
+
+
 # ==========================================
-# FETCH HTML
+# FETCH HTML (AIOHTTP + PLAYWRIGHT FALLBACK)
 # ==========================================
 
-async def fetch_html(url):
-
+async def fetch_html_aiohttp(url):
     timeout = aiohttp.ClientTimeout(
         total=REQUEST_TIMEOUT
     )
@@ -164,7 +224,8 @@ async def fetch_html(url):
     async with aiohttp.ClientSession(
         timeout=timeout,
         headers=headers,
-        connector=connector
+        connector=connector,
+        auto_decompress=True
     ) as session:
 
         current_url = url
@@ -216,16 +277,10 @@ async def fetch_html(url):
                 ):
                     raise ValueError("HTML file is too large.")
 
-                chunks = []
-                total_bytes = 0
+                content = await response.read()
 
-                async for chunk in response.content.iter_chunked(65536):
-                    total_bytes += len(chunk)
-                    if total_bytes > MAX_FILE_SIZE:
-                        raise ValueError("HTML file is too large.")
-                    chunks.append(chunk)
-
-                content = b"".join(chunks)
+                if len(content) > MAX_FILE_SIZE:
+                    raise ValueError("HTML file is too large.")
 
                 if not content.strip():
                     raise ValueError("Received empty HTML response.")
@@ -238,24 +293,75 @@ async def fetch_html(url):
                     html = content.decode("utf-8", errors="replace")
 
                 final_url = str(response.url)
-
-                # Local browser mein relative CSS/JS/images ke liye <base> tag add karein
-                if "<base" not in html.lower():
-                    base_tag = f'<base href="{final_url}">'
-                    if re.search(r"<head[^>]*>", html, re.I):
-                        html = re.sub(
-                            r"(<head[^>]*>)",
-                            rf"\1\n    {base_tag}",
-                            html,
-                            count=1,
-                            flags=re.I
-                        )
-                    else:
-                        html = f"{base_tag}\n{html}"
+                html = inject_base_tag(html, final_url)
 
                 return html, final_url
 
         raise ValueError("Maximum redirects exceeded.")
+
+
+async def fetch_html_playwright(url):
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        context = await browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            )
+        )
+        page = await context.new_page()
+
+        async def handle_route(route):
+            req_url = route.request.url
+            if req_url.startswith(("http://", "https://")) and not is_public_url(req_url):
+                await route.abort()
+                return
+            await route.continue_()
+
+        await page.route("**/*", handle_route)
+
+        try:
+            response = await page.goto(
+                url,
+                wait_until="networkidle",
+                timeout=REQUEST_TIMEOUT * 1000
+            )
+            await page.wait_for_timeout(1500)
+
+            html = await page.content()
+            final_url = page.url
+
+            if not is_public_url(final_url):
+                raise ValueError("Unsafe final redirect URL blocked.")
+
+            if response and response.status >= 400:
+                raise ValueError(f"Website HTTP Error: {response.status}")
+
+            if not html.strip():
+                raise ValueError("Received empty HTML response.")
+
+            encoded_len = len(html.encode("utf-8", errors="replace"))
+            if encoded_len > MAX_FILE_SIZE:
+                raise ValueError("HTML file is too large.")
+
+            html = inject_base_tag(html, final_url)
+            return html, final_url
+        finally:
+            await context.close()
+            await browser.close()
+
+
+async def fetch_html(url):
+    try:
+        html, final_url = await fetch_html_aiohttp(url)
+        if not looks_like_js_shell(html):
+            return html, final_url
+        logger.info("JS shell detected for %s, switching to Playwright...", url)
+    except Exception as exc:
+        logger.warning("aiohttp fetch failed for %s (%s), trying Playwright...", url, exc)
+
+    return await fetch_html_playwright(url)
 
 
 # ==========================================
@@ -531,6 +637,9 @@ def unsupported_message(message):
 def main():
 
     logger.info("%s starting...", BOT_NAME)
+
+    flask_thread = threading.Thread(target=run_flask, daemon=True)
+    flask_thread.start()
 
     while True:
 
