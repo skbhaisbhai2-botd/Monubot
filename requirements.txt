@@ -1,3 +1,5 @@
-
-pyTelegramBotAPI
+flask
 aiohttp
+pyTelegramBotAPI
+brotli
+playwright
